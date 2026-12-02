@@ -520,7 +520,7 @@ namespace DesktopNotes {
         }
         public void OpenSettings() {
             FlushEditor(); view="settings"; colorInputs.Clear(); editorStatus=null;
-            var page=OverlayPage("设置","分区、配色与本地备份");
+            var page=OverlayPage("设置","分区、配色、启动与本地备份");
             var content=new StackPanel(); var scroll=new ScrollViewer { Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled }; Grid.SetRow(scroll,1); page.Children.Add(scroll);
             var manage=ActionButton("管理分区 · "+store.Data.Sections.Count+" 个","ManageSections",()=> { if(CommitColors()) OpenSections(); }); manage.HorizontalContentAlignment=HorizontalAlignment.Left; manage.SetResourceReference(BackgroundProperty,"SurfaceBrush"); manage.Margin=new Thickness(0,0,0,20); content.Children.Add(manage);
             content.Children.Add(Text("主题",11,"MutedBrush",false,new Thickness(0,0,0,9)));
@@ -539,6 +539,46 @@ namespace DesktopNotes {
             var export=ActionButton("导出备份","Export",ExportBackup); export.Margin=new Thickness(0,0,5,0); export.SetResourceReference(BackgroundProperty,"SurfaceBrush"); backups.Children.Add(export);
             var import=ActionButton("导入备份","Import",ImportBackup); import.Margin=new Thickness(5,0,0,0); import.SetResourceReference(BackgroundProperty,"SurfaceBrush"); Grid.SetColumn(import,1); backups.Children.Add(import); content.Children.Add(backups);
             var folder=ActionButton("打开数据文件夹","DataFolder",()=> { Directory.CreateDirectory(Path.GetDirectoryName(store.FilePath)); System.Diagnostics.Process.Start("explorer.exe","\""+Path.GetDirectoryName(store.FilePath)+"\""); }); folder.FontSize=10.5; folder.Margin=new Thickness(0,8,0,0); folder.HorizontalAlignment=HorizontalAlignment.Left; folder.Padding=new Thickness(0,6,0,6); content.Children.Add(folder);
+            var startupLine=new Border { Height=1,Margin=new Thickness(0,18,0,17) }; startupLine.SetResourceReference(Border.BackgroundProperty,"LineBrush"); content.Children.Add(startupLine);
+            content.Children.Add(Text("启动",13,"TextBrush",true));
+            var startupRow=new Grid { Margin=new Thickness(0,8,0,0) }; startupRow.ColumnDefinitions.Add(new ColumnDefinition()); startupRow.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+            var startupInfo=new StackPanel { VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,10,0) };
+            startupInfo.Children.Add(Text("开机自动启动",12,"TextBrush"));
+            var startupStatus=Text("",10.5,"MutedBrush",false,new Thickness(0,3,0,0)); Id(startupStatus,"StartupStatus"); startupInfo.Children.Add(startupStatus);
+            startupRow.Children.Add(startupInfo);
+            Button startupButton=null;
+            Action refreshStartup=()=> {
+                bool enabled=StartupRegistration.IsEnabled();
+                string registered=StartupRegistration.ReadRegisteredPath();
+                if(enabled) {
+                    startupStatus.Text="已开启 · 登录 Windows 时自动打开";
+                    startupButton.Content="已开启";
+                    startupButton.SetResourceReference(BackgroundProperty,"TextBrush");
+                    startupButton.SetResourceReference(ForegroundProperty,"CanvasBrush");
+                } else {
+                    startupStatus.Text=string.IsNullOrWhiteSpace(registered)?"未开启 · 登录 Windows 时不自动启动":"旧路径已注册 · 点击切换为当前程序";
+                    startupButton.Content="未开启";
+                    startupButton.SetResourceReference(BackgroundProperty,"SurfaceBrush");
+                    startupButton.SetResourceReference(ForegroundProperty,"TextBrush");
+                }
+                AutomationProperties.SetName(startupButton,"开机自动启动："+(enabled?"已开启":"未开启"));
+            };
+            startupButton=ActionButton("","StartupToggle",()=> {
+                bool target=!StartupRegistration.IsEnabled();
+                try {
+                    StartupRegistration.SetEnabled(target);
+                    refreshStartup();
+                    bool actual=StartupRegistration.IsEnabled();
+                    if(settingsStatus!=null) settingsStatus.Text=actual?"已开启开机自动启动":"已关闭开机自动启动";
+                } catch(Exception e) {
+                    refreshStartup();
+                    MessageBox.Show(this,"更新开机自动启动失败：\n\n"+e.Message,"设置",MessageBoxButton.OK,MessageBoxImage.Error);
+                }
+            });
+            startupButton.MinWidth=78; startupButton.VerticalAlignment=VerticalAlignment.Center;
+            Grid.SetColumn(startupButton,1); startupRow.Children.Add(startupButton);
+            refreshStartup();
+            content.Children.Add(startupRow);
             var versionLine=new Border { Height=1,Margin=new Thickness(0,18,0,17) }; versionLine.SetResourceReference(Border.BackgroundProperty,"LineBrush"); content.Children.Add(versionLine);
             content.Children.Add(Text("版本",13,"TextBrush",true));
             var updateRow=new Grid { Margin=new Thickness(0,8,0,0) }; updateRow.ColumnDefinitions.Add(new ColumnDefinition()); updateRow.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });

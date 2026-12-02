@@ -23,10 +23,12 @@ namespace DesktopNotes {
         public string Vault { get; set; }
         public string Folder { get; set; }
         public string NotesFolder { get; set; }
+        public string Backend { get; set; }
         public string Provider { get; set; }
         public string Model { get; set; }
         public string SessionDir { get; set; }
         public int TimeoutSeconds { get; set; }
+        public string AgyPath { get; set; }
         public string NodePath { get; set; }
         public string CliPath { get; set; }
 
@@ -34,6 +36,7 @@ namespace DesktopNotes {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZoeyDesktopNotes","miniagent.json"); }
         }
         [ScriptIgnore] public string ChatFolder { get { return Path.Combine(Vault,Folder); } }
+        [ScriptIgnore] public bool UsesAgy { get { return !string.Equals((Backend??"").Trim(),"pi",StringComparison.OrdinalIgnoreCase); } }
 
         public static MiniAgentConfig Default() {
             string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -41,8 +44,9 @@ namespace DesktopNotes {
                 Vault=@"E:\BaiduSyncdisk\Obsidian Notes",
                 Folder="MiniAgent",
                 NotesFolder="便签",
-                Provider="minimax",
-                Model="MiniMax-M3.1-Flash",
+                Backend="agy",
+                Provider="agy",
+                Model=AgyCli.DefaultModel,
                 SessionDir=Path.Combine(local,"ZoeyDesktopNotes","miniagent-sessions"),
                 TimeoutSeconds=300
             };
@@ -53,13 +57,24 @@ namespace DesktopNotes {
                 if(File.Exists(FilePath)) {
                     var loaded=new JavaScriptSerializer { MaxJsonLength=1024*1024 }.Deserialize<MiniAgentConfig>(File.ReadAllText(FilePath,Encoding.UTF8));
                     if(loaded!=null) {
+                        bool migrated=false;
                         if(string.IsNullOrWhiteSpace(loaded.Vault)) loaded.Vault=fallback.Vault;
                         if(string.IsNullOrWhiteSpace(loaded.Folder)) loaded.Folder=fallback.Folder;
                         if(string.IsNullOrWhiteSpace(loaded.NotesFolder)) loaded.NotesFolder=fallback.NotesFolder;
-                        if(string.IsNullOrWhiteSpace(loaded.Provider)) loaded.Provider=fallback.Provider;
+                        // 旧版默认使用 Pi + MiniMax；未显式指定 Backend 时自动迁移到 agy + Gemini Hydrogen。
+                        if(string.IsNullOrWhiteSpace(loaded.Backend)) {
+                            loaded.Backend="agy";
+                            if(string.Equals(loaded.Provider,"minimax",StringComparison.OrdinalIgnoreCase) && string.Equals(loaded.Model,"MiniMax-M3.1-Flash",StringComparison.OrdinalIgnoreCase)) {
+                                loaded.Provider=fallback.Provider;
+                                loaded.Model=fallback.Model;
+                            }
+                            migrated=true;
+                        }
+                        if(string.IsNullOrWhiteSpace(loaded.Provider)) loaded.Provider=loaded.UsesAgy?fallback.Provider:"minimax";
                         if(string.IsNullOrWhiteSpace(loaded.Model)) loaded.Model=fallback.Model;
                         if(string.IsNullOrWhiteSpace(loaded.SessionDir)) loaded.SessionDir=fallback.SessionDir;
                         if(loaded.TimeoutSeconds<20) loaded.TimeoutSeconds=fallback.TimeoutSeconds;
+                        if(migrated) try { loaded.Save(); } catch(Exception) { }
                         return loaded;
                     }
                 }
@@ -68,6 +83,19 @@ namespace DesktopNotes {
             return fallback;
         }
         public void Save() { NotesStore.WriteAtomic(FilePath,new JavaScriptSerializer().Serialize(this),false); }
+
+        public string ResolveAgy() {
+            if(!string.IsNullOrWhiteSpace(AgyPath) && File.Exists(AgyPath)) return AgyPath;
+            return AgyCli.Detect();
+        }
+        public bool IsBackendReady() {
+            if(UsesAgy) return new AgyCli(AgyPath).Found;
+            return ResolveCli()!=null;
+        }
+        public string MissingBackendMessage() {
+            if(UsesAgy) return "没有找到 agy。请安装 Antigravity CLI（agy），或在 "+FilePath+" 里填写 AgyPath。";
+            return "没有找到 Pi。请安装 Pi，或在 "+FilePath+" 里填写 CliPath。";
+        }
 
         public string ResolveNode() {
             if(!string.IsNullOrWhiteSpace(NodePath) && File.Exists(NodePath)) return NodePath;
@@ -108,6 +136,7 @@ namespace DesktopNotes {
     public sealed class MiniAgentResult {
         public string Text { get; set; }
         public string Error { get; set; }
+        public string ConversationId { get; set; }
         public int ToolCalls { get; set; }
     }
 
@@ -172,34 +201,46 @@ namespace DesktopNotes {
 
     public static class MiniAgentRunner {
         public static string SystemPrompt() {
-            return "今天是 "+DateTime.Now.ToString("yyyy-MM-dd")+"。你是桌面便签里的检索助手，只回答能从当前 Obsidian 笔记中找到依据的问题。当前目录是 Obsidian 库根目录。回答前必须先用 bash 运行 rg 搜索 markdown 文件（加 --glob '!MiniAgent/**' 排除对话记录），必要时再用 read 读取原文；不要凭记忆或预训练知识回答。每个事实性结论后面用反引号给出 相对路径:行号；找不到依据就明确说“没有在笔记中找到依据”，不要补充推测。不要修改、创建或删除任何文件，只允许读取和搜索。用中文简洁回答。";
+            return "今天是 "+DateTime.Now.ToString("yyyy-MM-dd")+"。你是桌面便签里的检索助手，只回答能从当前 Obsidian 笔记中找到依据的问题。当前目录是 Obsidian 库根目录。回答前必须先搜索 markdown 文件（排除 MiniAgent 目录），必要时读取原文；不要凭记忆或预训练知识回答。每个事实性结论后面用反引号给出 相对路径:行号（不要输出 file:// 链接）；找不到依据就明确说“没有在笔记中找到依据”，不要补充推测。不要修改、创建或删除任何文件，只允许读取和搜索。用中文简洁回答。";
         }
-        public static string Quote(string value) {
-            if(string.IsNullOrEmpty(value)) return "\"\"";
-            if(value.IndexOfAny(new[]{' ','\t','\n','\v','"'})<0) return value;
-            var result=new StringBuilder("\"");
-            int slashes=0;
-            foreach(char c in value) {
-                if(c=='\\') { slashes++; continue; }
-                if(c=='"') { result.Append('\\',slashes*2+1); result.Append('"'); slashes=0; }
-                else { result.Append('\\',slashes); result.Append(c); slashes=0; }
-            }
-            result.Append('\\',slashes*2);
-            result.Append('"');
-            return result.ToString();
+        public static string Quote(string value) { return AgyCli.Quote(value); }
+        public static string AgyPrompt(string message,bool firstTurn) {
+            if(!firstTurn) return "继续只从当前 Obsidian 笔记中查找依据回答（不要修改文件，用反引号标注 相对路径:行号）：\n"+message;
+            return SystemPrompt()+"\n\n问题："+message;
+        }
+        public static string AgyArguments(MiniAgentConfig config,string conversationId,string message) {
+            bool first=string.IsNullOrWhiteSpace(conversationId);
+            return AgyCli.BuildArguments(config.Model,AgyPrompt(message,first),"stream-json",Math.Max(20,config.TimeoutSeconds),null,first?null:conversationId,true);
         }
         public static string Arguments(MiniAgentConfig config,string sessionId,string message) {
+            if(config!=null && config.UsesAgy) return AgyArguments(config,sessionId,message);
             var args=new List<string> {
                 config.ResolveCli(),"--print","--mode","json","--session-dir",config.SessionDir,"--session-id",sessionId,
                 "--no-context-files","--no-skills","--no-prompt-templates","--no-mcp",
                 "--provider",config.Provider,"--model",config.Model,"--tools","read,bash",
-                // 检索任务不需要长推理：MiniMax 只允许自适应思考，low 最快也最省。
                 "--thinking","low",
                 "--system-prompt",SystemPrompt(),"--","问题："+message
             };
             return string.Join(" ",args.Select(Quote));
         }
         public static MiniAgentResult Run(MiniAgentConfig config,string sessionId,string message,Action<string> progress,Func<bool> cancelled) {
+            if(config!=null && config.UsesAgy) return RunAgy(config,sessionId,message,progress,cancelled);
+            return RunPi(config,sessionId,message,progress,cancelled);
+        }
+        static MiniAgentResult RunAgy(MiniAgentConfig config,string conversationId,string message,Action<string> progress,Func<bool> cancelled) {
+            var result=new MiniAgentResult();
+            var cli=new AgyCli(config.AgyPath);
+            if(!cli.Found) { result.Error=config.MissingBackendMessage(); return result; }
+            if(!Directory.Exists(config.Vault)) { result.Error="找不到 Obsidian 库："+config.Vault; return result; }
+            bool first=string.IsNullOrWhiteSpace(conversationId);
+            AgyRunResult run=cli.Run(config.Model,AgyPrompt(message,first),config.Vault,Math.Max(20,config.TimeoutSeconds),null,first?null:conversationId,true,true,progress,cancelled);
+            result.Text=run.Text;
+            result.Error=run.Error;
+            result.ConversationId=run.ConversationId;
+            result.ToolCalls=run.ToolCalls;
+            return result;
+        }
+        static MiniAgentResult RunPi(MiniAgentConfig config,string sessionId,string message,Action<string> progress,Func<bool> cancelled) {
             var result=new MiniAgentResult();
             string cli=config.ResolveCli();
             if(cli==null) { result.Error="没有找到 Pi 命令行。请确认已安装 Pi，或在 "+MiniAgentConfig.FilePath+" 里填写 CliPath。"; return result; }
@@ -305,7 +346,7 @@ namespace DesktopNotes {
         TextBox input;
         TextBlock placeholder,pendingText;
         Button send;
-        string sessionId,filePath,title;
+        string sessionId,agyConversationId,filePath,title;
         DateTimeOffset created;
         int turns;
         bool busy,chatVisible,closing;
@@ -414,8 +455,8 @@ namespace DesktopNotes {
             var hint=Text("只查 Obsidian 里的内容，回答会带上文件路径和行号。",11,"MutedBrush",false,new Thickness(0,8,0,0)); hint.TextAlignment=TextAlignment.Center; empty.Children.Add(hint);
             if(!Directory.Exists(config.Vault)) {
                 var missing=Text("找不到库："+config.Vault+"\n请检查 "+MiniAgentConfig.FilePath,10.5,"MutedBrush",false,new Thickness(0,14,0,0)); missing.TextAlignment=TextAlignment.Center; empty.Children.Add(missing);
-            } else if(config.ResolveCli()==null) {
-                var missing=Text("没有找到 Pi。请安装 Pi，或在 "+MiniAgentConfig.FilePath+" 里填写 CliPath。",10.5,"MutedBrush",false,new Thickness(0,14,0,0)); missing.TextAlignment=TextAlignment.Center; empty.Children.Add(missing);
+            } else if(!config.IsBackendReady()) {
+                var missing=Text(config.MissingBackendMessage(),10.5,"MutedBrush",false,new Thickness(0,14,0,0)); missing.TextAlignment=TextAlignment.Center; empty.Children.Add(missing);
             }
             var saved=Text("对话记录保存在 Obsidian/"+config.Folder,10,"MutedBrush",false,new Thickness(0,16,0,0)); saved.TextAlignment=TextAlignment.Center; empty.Children.Add(saved);
             return empty;
@@ -477,9 +518,10 @@ namespace DesktopNotes {
             string text=input.Text.Trim();
             if(text.Length==0) return;
             if(!Directory.Exists(config.Vault)) { messages.Add(new MiniAgentMessage { User=false,Failed=true,Text="找不到 Obsidian 库："+config.Vault+"\n请检查 "+MiniAgentConfig.FilePath }); RenderChat(); return; }
-            if(config.ResolveCli()==null) { messages.Add(new MiniAgentMessage { User=false,Failed=true,Text="没有找到 Pi。请安装 Pi，或在 "+MiniAgentConfig.FilePath+" 里填写 CliPath。" }); RenderChat(); return; }
+            if(!config.IsBackendReady()) { messages.Add(new MiniAgentMessage { User=false,Failed=true,Text=config.MissingBackendMessage() }); RenderChat(); return; }
             if(filePath==null) {
                 sessionId=Guid.NewGuid().ToString();
+                agyConversationId=null;
                 title=MiniAgentStore.SafeTitle(text,28);
                 created=DateTimeOffset.Now;
                 filePath=Path.Combine(config.ChatFolder,MiniAgentStore.FileName(DateTime.Now,title));
@@ -488,7 +530,7 @@ namespace DesktopNotes {
             var pending=new MiniAgentMessage { Pending=true,Text="正在查笔记…" };
             messages.Add(user); messages.Add(pending); turns++;
             input.Text=""; busy=true; UpdateInput(); RenderChat(); SaveChat();
-            string question=text, session=sessionId;
+            string question=text, session=config.UsesAgy?agyConversationId:sessionId;
             status.Text="正在查笔记…";
             ThreadPool.QueueUserWorkItem(delegate {
                 MiniAgentResult result=MiniAgentRunner.Run(config,session,question,delegate(string progress) {
@@ -508,6 +550,10 @@ namespace DesktopNotes {
         void Finish(MiniAgentMessage pending,MiniAgentResult result) {
             messages.Remove(pending);
             busy=false;
+            if(!string.IsNullOrWhiteSpace(result.ConversationId)) {
+                agyConversationId=result.ConversationId;
+                sessionId=result.ConversationId;
+            }
             if(result.Error!=null) {
                 messages.Add(new MiniAgentMessage { User=false,Failed=true,Text=result.Error });
                 status.Text="检索没有完成";
@@ -521,7 +567,7 @@ namespace DesktopNotes {
         }
         void NewChat() {
             if(busy) return;
-            messages.Clear(); turns=0; sessionId=null; filePath=null; title=null; created=default(DateTimeOffset);
+            messages.Clear(); turns=0; sessionId=null; agyConversationId=null; filePath=null; title=null; created=default(DateTimeOffset);
             RenderChat(); if(input!=null) input.Focus();
         }
         void SaveChat() {

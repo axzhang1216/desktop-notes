@@ -48,22 +48,23 @@ public static class Verify {
             +"\"projects\":["
             +"{\"project\":\""+project+"\",\"done\":[\"完成事项一\",\"完成事项二\"],\"pending\":[],\"user_action\":\"\"},"
             +"{\"project\":\""+leftoverProject+"\",\"done\":[],\"pending\":[\""+leftover+"\",\"另一件未完成事项\"],\"user_action\":\"请在终端重连后告知\"}"
-            +"],\"notes\":\"证据偏薄。\",\"evidence\":{\"episodes\":4,\"live\":4,\"batch\":0}}";
+            +"],\"notes\":\"证据偏薄。\",\"evidence\":{\"episodes\":4,\"agents\":3,\"linear_issues\":2,\"source\":\"orca+linear\",\"model\":\"gemini-4-hydrogen-medium\"}}";
     }
     static void BriefTests() {
         string directory=Path.Combine(folder,"briefs"); Directory.CreateDirectory(directory);
         string today=DateTime.Now.ToString("yyyy-MM-dd"),yesterday=DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd");
         File.WriteAllText(Path.Combine(directory,today+".today.json"),SampleBrief(today,"今日标题","今日项目","今日遗留项目","今日遗留问题"),new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(directory,yesterday+".json"),SampleBrief(yesterday,"昨日标题","昨日项目","昨日遗留项目","昨日遗留问题"),new UTF8Encoding(false));
-        var store=new ApocalypseBriefStore(directory); store.Load();
-        Check(store.Today!=null && store.Yesterday!=null && store.Days().Count==2,"today and yesterday briefs load from the Apocalypse folder");
-        Check(store.Today.Headline=="今日标题" && store.Today.Episodes==4 && store.Today.Generated!=null && store.Today.Projects.Count==2,"brief headline evidence and generation time parse");
+        var store=new DailyBriefStore(directory); store.Load();
+        Check(store.Today!=null && store.Yesterday!=null && store.Days().Count==2,"today and yesterday briefs load from the local brief folder");
+        Check(store.Today.Headline=="今日标题" && store.Today.Agents==3 && store.Today.LinearIssues==2 && store.Today.Generated!=null && store.Today.Projects.Count==2,"brief headline evidence and generation time parse");
         Check(store.Today.Projects[0].Project=="今日项目" && store.Today.Projects[0].Done.Count==2 && store.Today.Projects[0].Pending.Count==0,"done items parse per project");
         Check(store.Today.Projects[1].Pending.Count==2 && store.Today.Projects[1].UserAction=="请在终端重连后告知","pending items and user action parse per project");
         var board=new StackPanel(); var status=new TextBlock(); var count=new TextBlock();
-        ApocalypseBriefView.RenderSummary(board,status,count,store);
+        DailyBriefView.RenderSummary(board,status,count,store);
         string text=VisualText(board);
         Check(text.Contains("今日标题") && text.Contains("今日项目") && text.Contains("昨日标题") && text.Contains("昨日项目") && text.Contains("完成事项一"),"summary lists today and yesterday with finished items");
+        Check(text.Contains("来自 3 个 Orca 会话 · 2 条 Linear"),"summary shows Orca and Linear evidence counts");
         Check(!text.Contains("今日遗留问题") && !text.Contains("另一件未完成事项") && !text.Contains("需要你做"),"summary hides pending items and user actions");
         Check(count.Text=="2 个项目","summary counts projects with finished items");
         var toggle=Find(board,"BriefToggle-summary-0") as Button; var body=Find(board,"BriefBody-summary-0") as FrameworkElement;
@@ -72,75 +73,107 @@ public static class Verify {
         Check(body.Visibility==Visibility.Collapsed,"a project collapses to its name");
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(body.Visibility==Visibility.Visible,"a project expands again");
-        board=new StackPanel(); ApocalypseBriefView.RenderIssues(board,status,count,store); text=VisualText(board);
+        board=new StackPanel(); DailyBriefView.RenderIssues(board,status,count,store); text=VisualText(board);
         Check(text.Contains("今日遗留问题") && text.Contains("另一件未完成事项") && text.Contains("昨日遗留问题") && !text.Contains("今日项目") && !text.Contains("完成事项一"),"issues page lists only unfinished items");
         Check(text.Contains("需要你做：") && text.Contains("请在终端重连后告知"),"issues page shows what the user must do");
         Check(count.Text=="6 条待解决","issues page counts unfinished items and user actions");
-        var legacy=ApocalypseBriefReader.Parse("{\"date\":\"2026-10-01\",\"projects\":[{\"project\":\"旧格式\",\"progress\":\"旧进展一。旧进展二。\",\"status\":\"done\"},{\"project\":\"旧格式二\",\"progress\":\"旧未完成；\",\"status\":\"partial\"}]}");
+        var legacy=DailyBriefReader.Parse("{\"date\":\"2026-10-01\",\"projects\":[{\"project\":\"旧格式\",\"progress\":\"旧进展一。旧进展二。\",\"status\":\"done\"},{\"project\":\"旧格式二\",\"progress\":\"旧未完成；\",\"status\":\"partial\"}]}");
         Check(legacy.Projects[0].Done.Count==2 && legacy.Projects[0].Pending.Count==0 && legacy.Projects[1].Pending.Count==1,"old brief progress maps to done or pending");
-        var missing=new ApocalypseBriefStore(Path.Combine(folder,"briefs-empty")); missing.Load();
-        board=new StackPanel(); ApocalypseBriefView.RenderSummary(board,status,count,missing);
-        Check(missing.Days().Count==0 && VisualText(board).Contains("还没有 Apocalypse") && count.Text=="0 个项目","missing briefs show an empty state");
+        var missing=new DailyBriefStore(Path.Combine(folder,"briefs-empty")); missing.Load();
+        board=new StackPanel(); DailyBriefView.RenderSummary(board,status,count,missing);
+        Check(missing.Days().Count==0 && VisualText(board).Contains("还没有每日总结") && !VisualText(board).Contains("Apocalypse") && count.Text=="0 个项目","missing briefs show a clean Orca+Linear empty state without Apocalypse");
     }
-    // 替身脚本：不带参数写昨天，带 --today 写今天，内容取自 template.json。
-    const string StubScript=@"import datetime, pathlib, sys
-here = pathlib.Path(__file__).resolve().parent
-day = datetime.date.today()
-if '--today' in sys.argv:
-    name = day.isoformat() + '.today.json'
-else:
-    day = day - datetime.timedelta(days=1)
-    name = day.isoformat() + '.json'
-out = here / 'briefs'
-out.mkdir(exist_ok=True)
-now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEHOLDER', day.isoformat()).replace('GENERATED_AT', now)
-(out / name).write_text(body, encoding='utf-8')
-";
-    static string JsonText(string value) { return "\""+value.Replace("\\","\\\\").Replace("\"","\\\"")+"\""; }
-    static string StubPython() {
-        foreach(string candidate in new[]{"python","py -3"}) {
-            try {
-                var info=new ProcessStartInfo { FileName=candidate.Split(' ')[0], Arguments=(candidate.Contains(" ")?candidate.Substring(candidate.IndexOf(' ')+1)+" ":"")+"-c \"import zoneinfo;zoneinfo.ZoneInfo('Asia/Shanghai')\"", UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true };
-                using(var process=Process.Start(info)) { process.StandardOutput.ReadToEnd(); process.StandardError.ReadToEnd(); if(process.WaitForExit(10000) && process.ExitCode==0) return candidate; }
-            } catch(Exception) { }
+    static string BriefStubOrca(string arguments,DateTime todayLocal,DateTime yesterdayLocal) {
+        long todayMs=new DateTimeOffset(todayLocal.Date.AddHours(10),TimeZoneInfo.Local.GetUtcOffset(todayLocal)).ToUnixTimeMilliseconds();
+        long yesterdayMs=new DateTimeOffset(yesterdayLocal.Date.AddHours(15),TimeZoneInfo.Local.GetUtcOffset(yesterdayLocal)).ToUnixTimeMilliseconds();
+        string todayIso=new DateTimeOffset(todayLocal.Date.AddHours(10),TimeZoneInfo.Local.GetUtcOffset(todayLocal)).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture);
+        string yesterdayIso=new DateTimeOffset(yesterdayLocal.Date.AddHours(15),TimeZoneInfo.Local.GetUtcOffset(yesterdayLocal)).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture);
+        if(arguments.StartsWith("worktree ps",StringComparison.Ordinal)) {
+            return "{\"ok\":true,\"result\":{\"worktrees\":["
+                +"{\"worktreeId\":\"repo::dn\",\"repo\":\"desktop-notes\",\"displayName\":\"main\",\"branch\":\"main\",\"workspaceStatus\":\"in-progress\",\"lastActivityAt\":"+todayMs+",\"linkedLinearIssue\":{\"identifier\":\"AOX-57\",\"title\":\"全面Orca化\"},\"agents\":[{\"paneKey\":\"structured-agent-session-sess1:leaf1\",\"state\":\"done\",\"agentType\":\"antigravity\",\"prompt\":\"完成 AOX-57\",\"lastAssistantMessage\":\"已完成 Orca 与 Gemini 切换\",\"updatedAt\":"+todayMs+",\"stateStartedAt\":"+todayMs+"}]}"
+                +"]}}";
         }
-        return null;
-    }
-    static string InstallStub(string root) {
-        Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root,"template.json"),SampleBrief("DATE_PLACEHOLDER","重新生成标题","今日项目","今日遗留项目","今日遗留问题","GENERATED_AT"),new UTF8Encoding(false));
-        File.WriteAllText(Path.Combine(root,"daily_work_brief.py"),StubScript,new UTF8Encoding(false));
-        string backend=Path.Combine(Path.GetDirectoryName(root),"backend");
-        Directory.CreateDirectory(backend);
-        File.WriteAllText(Path.Combine(backend,"stream_watcher.py"),
-            "import os"+Environment.NewLine+
-            "def catch_up(since_iso=None):"+Environment.NewLine+
-            "    open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'since.txt'),'w').write(since_iso or '')"+Environment.NewLine+
-            "    return {'ok': True, 'messages': 0}"+Environment.NewLine,new UTF8Encoding(false));
-        string python=StubPython(); if(python==null) return null;
-        string config=Path.Combine(root,"apocalypse.json");
-        File.WriteAllText(config,"{\"script\":"+JsonText(Path.Combine(root,"daily_work_brief.py"))+",\"python\":"+JsonText(python)+"}",new UTF8Encoding(false));
-        return config;
+        if(arguments.StartsWith("agent list",StringComparison.Ordinal)) {
+            return "{\"ok\":true,\"result\":{\"agents\":["
+                +"{\"orcaSessionId\":\"sess1\",\"kind\":\"chat\",\"agent\":\"antigravity\",\"state\":\"done\",\"worktreeId\":\"repo::dn\",\"workspace\":\"main\",\"repo\":\"desktop-notes\",\"paneKey\":\"structured-agent-session-sess1:leaf1\",\"title\":\"AOX-57 全面Orca化\",\"lastAssistantMessage\":\"已完成 Orca 与 Gemini 切换\",\"updatedAt\":"+todayMs+"},"
+                +"{\"orcaSessionId\":\"sess2\",\"kind\":\"chat\",\"agent\":\"claude\",\"state\":\"done\",\"worktreeId\":\"repo::aq\",\"workspace\":\"main\",\"repo\":\"Agentic_AQ\",\"paneKey\":\"structured-agent-session-sess2:leaf2\",\"title\":\"AOX-52 分类器\",\"lastAssistantMessage\":\"昨日完成全量重筛\",\"updatedAt\":"+yesterdayMs+"}"
+                +"]}}";
+        }
+        if(arguments.StartsWith("terminal list",StringComparison.Ordinal)) return "{\"ok\":true,\"result\":{\"terminals\":[]}}";
+        if(arguments.StartsWith("agent read",StringComparison.Ordinal)) {
+            bool isToday=arguments.Contains("sess1");
+            return "{\"ok\":true,\"result\":{\"entries\":["
+                +"{\"kind\":\"message\",\"role\":\"user\",\"text\":\""+(isToday?"把桌面便签改为 Orca + Gemini":"运行 AOX-52 新分类器")+"\"},"
+                +"{\"kind\":\"message\",\"role\":\"assistant\",\"text\":\""+(isToday?"已脱离 Apocalypse，改为 Orca CLI + Linear + Gemini Hydrogen。":"已完成 26992 篇重筛并输出候选集。")+"\"}"
+                +"]}}";
+        }
+        if(arguments.StartsWith("linear list-issues",StringComparison.Ordinal)) {
+            if(arguments.Contains("--state started")) {
+                return "{\"ok\":true,\"result\":{\"issues\":["
+                    +"{\"id\":\"i57\",\"identifier\":\"AOX-57\",\"title\":\"全面Orca化+改为Neon驱动文字输出\",\"description\":\"改为 agy + gemini\",\"state\":{\"name\":\"In Progress\",\"type\":\"started\"},\"project\":{\"id\":\"p1\",\"name\":\"桌面便签\",\"color\":\"#5e6ad2\"},\"createdAt\":\""+todayIso+"\",\"updatedAt\":\""+todayIso+"\"}"
+                    +"]}}";
+            }
+            return "{\"ok\":true,\"result\":{\"issues\":["
+                +"{\"id\":\"i57\",\"identifier\":\"AOX-57\",\"title\":\"全面Orca化+改为Neon驱动文字输出\",\"description\":\"改为 agy + gemini\",\"state\":{\"name\":\"In Progress\",\"type\":\"started\"},\"project\":{\"id\":\"p1\",\"name\":\"桌面便签\",\"color\":\"#5e6ad2\"},\"createdAt\":\""+todayIso+"\",\"updatedAt\":\""+todayIso+"\"},"
+                +"{\"id\":\"i52\",\"identifier\":\"AOX-52\",\"title\":\"新建 Jev 分类器\",\"description\":\"珠三角观测子数据库\",\"state\":{\"name\":\"Done\",\"type\":\"completed\"},\"project\":{\"id\":\"p2\",\"name\":\"大气化学数据库\",\"color\":\"#95a2b3\"},\"createdAt\":\""+yesterdayIso+"\",\"updatedAt\":\""+yesterdayIso+"\"}"
+                +"]}}";
+        }
+        if(arguments.StartsWith("linear issue ",StringComparison.Ordinal)) {
+            bool isToday=arguments.Contains("AOX-57");
+            return "{\"ok\":true,\"result\":{\"comments\":[{\"body\":\""+(isToday?"已完成内核切换，待实测确认。":"全量重筛完成，保留 703 篇候选。")+"\",\"createdAt\":\""+(isToday?todayIso:yesterdayIso)+"\"}]}}";
+        }
+        return "{\"ok\":true,\"result\":{}}";
     }
     static void RunnerTests() {
-        string root=Path.Combine(folder,"runner"),config=InstallStub(root);
-        if(config==null) { checks.Add("SKIP brief runner needs a python with tzdata"); return; }
+        string root=Path.Combine(folder,"runner"); Directory.CreateDirectory(root);
         string directory=Path.Combine(root,"briefs");
-        var runner=new ApocalypseBriefRunner(config);
-        Check(runner.Script==Path.Combine(root,"daily_work_brief.py"),"brief runner takes the script from its config");
-        var store=new ApocalypseBriefStore(directory); store.Load();
-        Check(ApocalypseBriefRunner.NeedsYesterday(null) && ApocalypseBriefRunner.NeedsToday(null,DateTime.Now),"missing briefs need generation");
-        runner.Generate(true,true); store.Load();
-        Check(store.Today!=null && store.Yesterday!=null && store.Today.Headline=="重新生成标题" && store.Yesterday.Headline=="重新生成标题","brief runner regenerates yesterday and today through Apocalypse");
-        string sinceFile=Path.Combine(Path.GetDirectoryName(root),"backend","since.txt");
-        string expectedSince=DateTime.Today.AddDays(-1).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture);
-        Check(File.Exists(sinceFile) && File.ReadAllText(sinceFile).Trim()==expectedSince,"brief runner catches up chat history from yesterday midnight");
-        Check(!ApocalypseBriefRunner.NeedsYesterday(store.Yesterday) && !ApocalypseBriefRunner.NeedsToday(store.Today,DateTime.Now),"a fresh brief is not regenerated again");
-        Check(ApocalypseBriefRunner.NeedsToday(store.Today,DateTime.Now.AddHours(2)),"a brief older than an hour is regenerated");
-        File.WriteAllText(Path.Combine(root,"daily_work_brief.py"),"import sys"+Environment.NewLine+"print('Apocalypse analysis model is not configured', file=sys.stderr)"+Environment.NewLine+"raise SystemExit(1)"+Environment.NewLine,new UTF8Encoding(false));
-        string message=null; try { runner.Generate(false,true); } catch(Exception e) { message=e.Message; }
-        Check(message!=null && message.Contains("not configured"),"brief runner reports what Apocalypse said when it fails");
+        string config=Path.Combine(root,"brief.json");
+        var store=new DailyBriefStore(directory); store.Load();
+        Check(DailyBriefRunner.NeedsYesterday(null) && DailyBriefRunner.NeedsToday(null,DateTime.Now),"missing briefs need generation");
+
+        var seenOrca=new List<string>();
+        var seenAgyArgs=new List<string>();
+        DateTime today=DateTime.Now, yesterday=today.AddDays(-1);
+        OrcaCli.TestCommand=args=> { seenOrca.Add(args); return BriefStubOrca(args,today,yesterday); };
+        AgyCli.TestCommand=(args,cwd)=> {
+            seenAgyArgs.Add(args);
+            return "Antigravity proxy enabled (127.0.0.1:7897)\n"
+                +"{\"conversation_id\":\"conv-brief\",\"status\":\"SUCCESS\",\"response\":\"\",\"structured_output\":{"
+                +"\"headline\":\"重新生成标题\",\"notes\":\"\","
+                +"\"projects\":[{\"project\":\"桌面便签\",\"done\":[\"完成 Orca 与 Gemini 接入\"],\"pending\":[\"待确认最终效果\"],\"user_action\":\"请打开核对\"}]}}";
+        };
+        try {
+            var runner=new DailyBriefRunner(store,config);
+            runner.Generate(true,true); store.Load();
+            Check(store.Today!=null && store.Yesterday!=null && store.Today.Headline=="重新生成标题" && store.Yesterday.Headline=="重新生成标题","brief runner regenerates yesterday and today through Orca+Linear+Agy");
+            Check(store.Today.Source=="orca+linear" && store.Today.Model==AgyCli.DefaultModel && store.Today.Agents==1 && store.Today.LinearIssues==1,"generated brief records Orca+Linear evidence and Hydrogen model");
+            Check(File.Exists(Path.Combine(directory,today.ToString("yyyy-MM-dd")+".today.md")) && File.Exists(Path.Combine(directory,yesterday.ToString("yyyy-MM-dd")+".md")),"brief runner writes markdown alongside json");
+            Check(seenOrca.Any(c=>c.StartsWith("worktree ps")) && seenOrca.Any(c=>c.StartsWith("agent list")) && seenOrca.Any(c=>c.StartsWith("agent read")) && seenOrca.Any(c=>c.StartsWith("linear list-issues")) && seenOrca.Any(c=>c.StartsWith("linear issue ")),"brief runner gathers evidence from Orca CLI and Linear");
+            Check(seenAgyArgs.Count==2 && seenAgyArgs.All(a=>a.Contains("--model "+AgyCli.DefaultModel) && a.Contains("--json-schema") && a.Contains("--disable-slash-commands")),"brief runner invokes agy with Hydrogen model and JSON schema");
+            Check(!DailyBriefRunner.NeedsYesterday(store.Yesterday) && !DailyBriefRunner.NeedsToday(store.Today,DateTime.Now),"a fresh brief is not regenerated again");
+            Check(DailyBriefRunner.NeedsToday(store.Today,DateTime.Now.AddHours(2)),"a brief older than an hour is regenerated");
+
+            AgyCli.TestCommand=(args,cwd)=>"{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}";
+            string message=null; try { runner.Generate(false,true); } catch(Exception e) { message=e.Message; }
+            Check(message!=null && message.Contains("quota exceeded"),"brief runner reports what agy said when it fails");
+
+            int agyCalls=0;
+            OrcaCli.TestCommand=args=> {
+                if(args.StartsWith("worktree ps")) return "{\"ok\":true,\"result\":{\"worktrees\":[]}}";
+                if(args.StartsWith("agent list")) return "{\"ok\":true,\"result\":{\"agents\":[]}}";
+                if(args.StartsWith("terminal list")) return "{\"ok\":true,\"result\":{\"terminals\":[]}}";
+                if(args.StartsWith("linear list-issues")) return "{\"ok\":true,\"result\":{\"issues\":[]}}";
+                return "{\"ok\":true,\"result\":{}}";
+            };
+            AgyCli.TestCommand=(args,cwd)=> { agyCalls++; return "{}"; };
+            var emptyStore=new DailyBriefStore(Path.Combine(root,"briefs-empty-run"));
+            new DailyBriefRunner(emptyStore,config).Generate(false,true);
+            emptyStore.Load();
+            Check(agyCalls==0 && emptyStore.Today!=null && emptyStore.Today.Headline.Contains("没有找到"),"empty day skips agy call and writes empty brief");
+        } finally {
+            OrcaCli.TestCommand=null;
+            AgyCli.TestCommand=null;
+        }
     }
     static void LinearBoardTests() {
         string json="{\"data\":{\"viewer\":{\"id\":\"u\",\"name\":\"Zoey\"},\"projects\":{\"nodes\":[{\"id\":\"p1\",\"name\":\"桌面便签\",\"url\":\"https://linear.app/p1\",\"updatedAt\":\"2026-10-18T00:00:00.000Z\",\"color\":\"#5e6ad2\",\"status\":{\"name\":\"In Progress\",\"type\":\"started\"},\"content\":\"第一性原理\"},{\"id\":\"p2\",\"name\":\"空项目\",\"description\":\"不应出现的描述\",\"status\":{\"name\":\"Planned\",\"type\":\"planned\"}}]},\"issues\":{\"nodes\":[{\"id\":\"i1\",\"identifier\":\"AOX-2\",\"title\":\"继续做\",\"url\":\"https://linear.app/i1\",\"updatedAt\":\"2026-10-18T01:00:00.000Z\",\"priority\":2,\"state\":{\"name\":\"Todo\",\"type\":\"unstarted\"},\"project\":{\"id\":\"p1\",\"name\":\"桌面便签\"}},{\"id\":\"i2\",\"identifier\":\"AOX-9\",\"title\":\"游离事项\",\"url\":\"https://linear.app/i2\",\"updatedAt\":\"2026-10-17T01:00:00.000Z\",\"priority\":0,\"state\":{\"name\":\"Backlog\",\"type\":\"backlog\"},\"project\":null},{\"id\":\"i3\",\"identifier\":\"AOX-1\",\"title\":\"做完了\",\"state\":{\"name\":\"Done\",\"type\":\"completed\"},\"project\":{\"id\":\"p2\",\"name\":\"空项目\"}}]}}}";
@@ -160,6 +193,10 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         string prompt=LinearBoardView.CopyPrompt(copied);
         Check(prompt=="解决Linear上的issueAOX-30：https://linear.app/axzhang1216/issue/AOX-30/copy。内容如下：\n复制Linear issue\n在每个 issue 旁边加一个复制键。","copy prompt contains issue number link title and body");
         Check(LinearBoardView.CopyPrompt(new LinearIssueItem { Identifier="AOX-1",Url="https://linear.app/i" }).EndsWith("AOX-1：https://linear.app/i。内容如下：\n无标题"),"copy prompt falls back to an empty title");
+        string orcaIssues="{\"ok\":true,\"result\":{\"issues\":[{\"id\":\"i57\",\"identifier\":\"AOX-57\",\"title\":\"全面Orca化\",\"description\":\"通过 Orca 读取\",\"url\":\"https://linear.app/i57\",\"updatedAt\":\"2026-12-02T03:50:00Z\",\"priority\":3,\"state\":{\"name\":\"In Progress\",\"type\":\"started\"},\"project\":{\"id\":\"p1\",\"name\":\"桌面便签\",\"color\":\"#5e6ad2\"}}]}}";
+        string orcaProjects="{\"ok\":true,\"result\":{\"projects\":[{\"id\":\"p1\",\"name\":\"桌面便签\",\"url\":\"https://linear.app/p1\"}]}}";
+        var orcaLinear=OrcaLinearClient.Parse(orcaIssues,orcaProjects);
+        Check(orcaLinear.SourceLabel=="Orca" && orcaLinear.Projects.Count==1 && orcaLinear.Projects[0].Url=="https://linear.app/p1" && orcaLinear.Projects[0].Color=="#5e6ad2" && orcaLinear.Issues.Count==1 && orcaLinear.Issues[0].Identifier=="AOX-57","Orca Linear client merges projects and open issues");
     }
     static void UpdaterTests() {
         Check(!string.IsNullOrEmpty(Updater.CurrentVersion) && Updater.CurrentVersion.Split('.').Length>=2,"updater reports the build version");
@@ -169,23 +206,60 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         string error=null; try { Updater.ParseRelease("{\"tag_name\":\"v1.9.2\",\"assets\":[]}"); } catch(Exception e) { error=e.Message; }
         Check(error!=null && error.Contains("Windows"),"updater reports a release without a Windows zip");
     }
+    static void StartupTests() {
+        Check(StartupRegistration.FormatCommand(@"C:\Program Files\Desktop Notes\DesktopNotes.exe")=="\"C:\\Program Files\\Desktop Notes\\DesktopNotes.exe\"","startup command quotes executable paths with spaces");
+        Check(StartupRegistration.ExtractExecutablePath("\"C:\\Apps\\Desktop Notes\\DesktopNotes.exe\" --minimized")==@"C:\Apps\Desktop Notes\DesktopNotes.exe","startup parser extracts quoted executable paths");
+        Check(StartupRegistration.ExtractExecutablePath(@"C:\Apps\DesktopNotes.exe --flag")==@"C:\Apps\DesktopNotes.exe","startup parser extracts unquoted executable paths");
+        string testKey=@"Software\ZoeyDesktopNotesTest-"+Guid.NewGuid().ToString("N");
+        string exeA=Path.Combine(folder,"DesktopNotes.exe");
+        string exeB=Path.Combine(folder,"other","DesktopNotes.exe");
+        try {
+            Check(!StartupRegistration.IsEnabled(exeA,testKey) && StartupRegistration.ReadRegisteredPath(testKey)==null,"startup registration starts disabled on a clean registry key");
+            StartupRegistration.SetEnabled(true,exeA,testKey);
+            Check(StartupRegistration.IsEnabled(exeA,testKey) && string.Equals(StartupRegistration.ReadRegisteredPath(testKey),Path.GetFullPath(exeA),StringComparison.OrdinalIgnoreCase),"enabling startup writes the quoted executable path to HKCU Run");
+            Check(!StartupRegistration.IsEnabled(exeB,testKey),"startup status detects when the registry points to a different executable path");
+            StartupRegistration.SetEnabled(true,exeB,testKey);
+            Check(StartupRegistration.IsEnabled(exeB,testKey) && !StartupRegistration.IsEnabled(exeA,testKey),"re-enabling startup updates the registry entry to the active executable");
+            StartupRegistration.SetEnabled(false,exeB,testKey);
+            Check(!StartupRegistration.IsEnabled(exeB,testKey) && StartupRegistration.ReadRegisteredPath(testKey)==null,"disabling startup removes the registry value cleanly");
+        } finally {
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testKey,false); } catch(Exception) { }
+        }
+    }
     static void MiniAgentDataTests() {
         var config=MiniAgentConfig.Default();
-        Check(config.Provider=="minimax" && config.Model=="MiniMax-M3.1-Flash" && config.Folder=="MiniAgent","miniagent defaults use the local search model");
+        Check(config.UsesAgy && config.Backend=="agy" && config.Model==AgyCli.DefaultModel && config.Folder=="MiniAgent","miniagent defaults use agy and Gemini Hydrogen");
         string file=MiniAgentStore.FileName(new DateTime(2026,10,22,15,30,0),"AOX-20: 记了什么？");
         Check(file.EndsWith(".md") && file.IndexOf(':')<0 && file.StartsWith("2026-10-22 15-30-00 "),"chat file name is safe and dated");
         var messages=new List<MiniAgentMessage> {
             new MiniAgentMessage { User=true,Text="AOX-20 之前记了什么？" },
             new MiniAgentMessage { Text="记在 `Notes/AOX.md:12`。另见 src/App.md:8。" }
         };
-        string md=MiniAgentStore.Markdown("AOX-20 之前记了什么",DateTimeOffset.Parse("2026-10-22T15:30:00+08:00",CultureInfo.InvariantCulture),"session-1","deepseek-v4-flash",messages);
+        string md=MiniAgentStore.Markdown("AOX-20 之前记了什么",DateTimeOffset.Parse("2026-10-22T15:30:00+08:00",CultureInfo.InvariantCulture),"session-1",AgyCli.DefaultModel,messages);
         Check(md.Contains("title: \"AOX-20 之前记了什么\"") && md.Contains("## 你") && md.Contains("## 助手") && md.Contains("`Notes/AOX.md:12`"),"chat markdown keeps one record per conversation");
         var paths=MiniAgentStore.Citations(messages[1].Text);
         Check(paths.Count==2 && paths.Contains("Notes/AOX.md:12") && paths.Contains("src/App.md:8"),"citations come from quoted and bare note paths");
         Check(MiniAgentStore.Citations("没有在笔记中找到依据").Count==0,"a not-found answer has no citations");
         Check(MiniAgentRunner.Quote("a b\"c")=="\"a b\\\"c\"","arguments quote spaces and quotes");
-        string args=MiniAgentRunner.Arguments(config,"00000000-0000-0000-0000-000000000000","测试");
-        Check(args.Contains("--tools read,bash") && args.Contains("--provider minimax") && args.EndsWith("问题：测试"),"Pi runs with read and bash only");
+        string args=MiniAgentRunner.Arguments(config,null,"测试");
+        Check(args.Contains("--model "+AgyCli.DefaultModel) && args.Contains("--output-format stream-json") && args.Contains("--dangerously-skip-permissions") && args.Contains("问题：测试"),"agy chat runs with Hydrogen model and stream-json");
+        string followUp=MiniAgentRunner.Arguments(config,"conv-123","下一句");
+        Check(followUp.Contains("--conversation conv-123"),"follow-up chat turn resumes the agy conversation");
+        string vault=Path.Combine(folder,"miniagent-run-vault"); Directory.CreateDirectory(vault);
+        config.Vault=vault;
+        var steps=new List<string>();
+        AgyCli.TestCommand=(a,cwd)=> "Antigravity proxy enabled (127.0.0.1:7897)\n"
+            +"{\"event\":\"init\",\"conversation_id\":\"conv-abc\"}\n"
+            +"{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"tool\",\"state\":\"ACTIVE\",\"tool_name\":\"grep_search\"}}\n"
+            +"{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"tool\",\"state\":\"ACTIVE\",\"tool_name\":\"read_file\"}}\n"
+            +"{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv-abc\",\"status\":\"SUCCESS\",\"response\":\"找到了，见 `Notes/AOX.md:12`。\"}}";
+        try {
+            var run=MiniAgentRunner.Run(config,null,"测试",s=>steps.Add(s),null);
+            Check(run.Error==null && run.ConversationId=="conv-abc" && run.ToolCalls==2 && run.Text.Contains("Notes/AOX.md:12") && steps.Contains("正在搜索笔记…") && steps.Contains("正在阅读笔记…"),"agy runner streams tool progress and returns answer with conversation id");
+        } finally { AgyCli.TestCommand=null; }
+        var piConfig=MiniAgentConfig.Default(); piConfig.Backend="pi"; piConfig.Provider="minimax"; piConfig.Model="MiniMax-M3.1-Flash"; piConfig.CliPath="cli.js";
+        string piArgs=MiniAgentRunner.Arguments(piConfig,"00000000-0000-0000-0000-000000000000","测试");
+        Check(!piConfig.UsesAgy && piArgs.Contains("--tools read,bash") && piArgs.Contains("--provider minimax"),"legacy Pi backend remains selectable via config");
     }
     static void StickyDataTests() {
         Check(StickyNoteStore.TitleFrom("#  今天做了什么 \n第二行")=="今天做了什么","sticky title comes from the first line without the heading mark");
@@ -285,9 +359,9 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         string briefDate=DateTime.Now.ToString("yyyy-MM-dd"),previousDate=DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd");
         File.WriteAllText(Path.Combine(briefDirectory,briefDate+".today.json"),SampleBrief(briefDate,"今日标题","今日项目","今日遗留项目","今日遗留问题",DateTime.UtcNow.AddMinutes(-5).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")),new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(briefDirectory,previousDate+".json"),SampleBrief(previousDate,"昨日标题","昨日项目","昨日遗留项目","昨日遗留问题"),new UTF8Encoding(false));
-        string uiConfig=InstallStub(Path.Combine(folder,"ui-runner"));
-        if(uiConfig==null) checks.Add("SKIP brief page generation needs a python with tzdata");
-        ApocalypseIntegration.Attach(w,new ApocalypseBriefStore(briefDirectory),uiConfig==null?null:new ApocalypseBriefRunner(uiConfig)); Pump();
+        var uiBriefStore=new DailyBriefStore(briefDirectory);
+        string uiConfig=Path.Combine(folder,"ui-runner","brief.json");
+        DailyBriefIntegration.Attach(w,uiBriefStore,new DailyBriefRunner(uiBriefStore,uiConfig)); Pump();
         Check(Find(w,"SummarySource")!=null && Find(w,"IssuesSource")!=null,"brief pages appear in the toolbar");
         Click(w,"SummarySource"); Pump(450);
         Check((bool)linearType.GetField("linearMode",flags).GetValue(integration)==false,"opening a brief page leaves the Linear view");
@@ -308,18 +382,25 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         Click(w,"NotesSource"); Pump(450);
         Check(((TextBlock)Find(w,"AppTitle")).Text=="便签" && Find(w,"Add-product")!=null,"notes button returns from the brief pages");
         File.WriteAllText(Path.Combine(briefDirectory,briefDate+".today.json"),SampleBrief(briefDate,"今日标题","今日项目","今日遗留项目","今日遗留问题",previousDate+"T01:33:25Z"),new UTF8Encoding(false));
-        Click(w,"SummarySource"); Pump(450);
-        if(uiConfig!=null) {
+        DateTime uiToday=DateTime.Now, uiYesterday=uiToday.AddDays(-1);
+        OrcaCli.TestCommand=args=>BriefStubOrca(args,uiToday,uiYesterday);
+        AgyCli.TestCommand=(args,cwd)=>"{\"status\":\"SUCCESS\",\"structured_output\":{\"headline\":\"重新生成标题\",\"notes\":\"\",\"projects\":[{\"project\":\"今日项目\",\"done\":[\"完成事项一\"],\"pending\":[],\"user_action\":\"\"}]}}";
+        try {
+            Click(w,"SummarySource"); Pump(450);
             FrameworkElement summary=Find(w,"BriefSummaryRoot");
             for(int i=0;i<40 && (summary==null || !VisualText(summary).Contains("重新生成标题"));i++) { Pump(150); summary=Find(w,"BriefSummaryRoot"); }
-            Check(summary!=null && VisualText(summary).Contains("重新生成标题"),"a stale brief is regenerated through Apocalypse");
+            Check(summary!=null && VisualText(summary).Contains("重新生成标题"),"a stale brief is regenerated through Orca+Linear+Agy");
             Capture(w,"brief-regenerated");
+        } finally {
+            OrcaCli.TestCommand=null;
+            AgyCli.TestCommand=null;
         }
         Click(w,"NotesSource"); Pump(450);
         long orcaNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string switched=null;
         OrcaCli.TestCommand=arguments=> {
             if(arguments.StartsWith("terminal switch",StringComparison.Ordinal)) { switched=arguments; return "{\"ok\":true}"; }
+            if(arguments.StartsWith("agent list",StringComparison.Ordinal)) return "{\"ok\":true,\"result\":{\"agents\":[]}}";
             return arguments.IndexOf("terminal",StringComparison.Ordinal)>=0?OrcaTerminals:OrcaWorktrees(orcaNow);
         };
         OrcaIntegration.Attach(w,store); Pump(350);
@@ -354,7 +435,32 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         Click(w,"Settings"); Input(w,"Color-Background","invalid"); Click(w,"SettingsDone"); Check(Find(w,"SettingsDone")!=null && store.Data.Theme.Background=="#232629","invalid custom color keeps settings open and preserves color");
         Input(w,"Color-Background","#F1F3EE"); Input(w,"Color-Text","#29322A"); Click(w,"ManageSections"); Input(w,"SectionColor-product","#617358"); Input(w,"SectionColor-custom","#A57655"); Input(w,"SectionColor-personal","#657F99"); Click(w,"SectionsDone"); Click(w,"SettingsDone");
         Check(store.Data.Theme.Name=="自定义" && store.Section("personal").Color=="#657F99","all custom palette fields save");
-        Click(w,"Settings"); Check(Find(w,"CheckUpdate")!=null,"settings offers a manual update check"); Click(w,"SettingsDone");
+        string startupUiKey=@"Software\ZoeyDesktopNotesUiTest-"+Guid.NewGuid().ToString("N");
+        string prevStartupKey=StartupRegistration.ActiveSubKey, prevStartupExe=StartupRegistration.ActiveExecutable;
+        StartupRegistration.ActiveSubKey=startupUiKey;
+        StartupRegistration.ActiveExecutable=Path.Combine(folder,"DesktopNotes.exe");
+        try {
+            Click(w,"Settings");
+            Check(Find(w,"CheckUpdate")!=null,"settings offers a manual update check");
+            var startupBtn=Find(w,"StartupToggle") as Button;
+            Check(startupBtn!=null && (startupBtn.Content as string)=="未开启","settings shows launch-on-startup as off initially");
+            Click(w,"StartupToggle");
+            Check((startupBtn.Content as string)=="已开启" && StartupRegistration.IsEnabled(),"toggling launch-on-startup enables the Windows registry entry");
+            Click(w,"SettingsDone");
+            Click(w,"Settings");
+            startupBtn=Find(w,"StartupToggle") as Button;
+            Check(startupBtn!=null && (startupBtn.Content as string)=="已开启","reopening settings keeps launch-on-startup in sync with the registry");
+            Click(w,"SettingsDone");
+            StartupRegistration.SetEnabled(false);
+            Click(w,"Settings");
+            startupBtn=Find(w,"StartupToggle") as Button;
+            Check(startupBtn!=null && (startupBtn.Content as string)=="未开启","external registry changes are reflected when opening settings");
+            Click(w,"SettingsDone");
+        } finally {
+            StartupRegistration.ActiveSubKey=prevStartupKey;
+            StartupRegistration.ActiveExecutable=prevStartupExe;
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(startupUiKey,false); } catch(Exception) { }
+        }
         Click(w,"Settings"); Click(w,"ManageSections"); Input(w,"SectionName-product","工作"); Click(w,"SectionsDone"); Click(w,"SettingsDone");
         Check(store.Section("product").Name=="工作" && store.Data.Notes[0].Section=="product" && store.Data.Notes[0].CreatedUtc==original,"rename preserves note identity membership and creation time");
         Click(w,"Settings"); Click(w,"ManageSections"); Click(w,"AddSection"); string addedId=store.Data.Sections.Last().Id; Input(w,"SectionName-"+addedId,"阅读计划"); Input(w,"SectionColor-"+addedId,"#807299"); Click(w,"SectionUp-"+addedId);
@@ -419,6 +525,11 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
         Check(!VisualText(board).Contains("chem_nne_project") && count.Text=="2 个智能体","an opened finished session leaves the board");
         chem.StateStartedAt+=60000;
         Check(reloaded.Unseen(chem),"a new turn on the same session shows again");
+
+        string chatWorktrees="{\"ok\":true,\"result\":{\"worktrees\":[{\"worktreeId\":\"repo::dn\",\"repo\":\"desktop-notes\",\"displayName\":\"main\",\"unread\":false,\"agents\":[{\"paneKey\":\"structured-agent-session-abc:leaf\",\"state\":\"working\",\"agentType\":\"antigravity\",\"prompt\":\"AOX-57\",\"lastAssistantMessage\":null,\"updatedAt\":"+now+",\"stateStartedAt\":"+now+"}]}]}}";
+        string chatList="{\"ok\":true,\"result\":{\"agents\":[{\"orcaSessionId\":\"abc\",\"kind\":\"chat\",\"agent\":\"antigravity\",\"state\":\"working\",\"worktreeId\":\"repo::dn\",\"workspace\":\"main\",\"repo\":\"desktop-notes\",\"paneKey\":\"structured-agent-session-abc:leaf\",\"title\":\"AOX-57 全面Orca化\",\"lastAssistantMessage\":\"正在切换\",\"updatedAt\":"+now+"}]}}";
+        var chatSnap=OrcaSnapshot.Parse(chatWorktrees,"{\"ok\":true,\"result\":{\"terminals\":[]}}",chatList);
+        Check(chatSnap.Agents.Count==1 && chatSnap.Agents[0].Title=="AOX-57 全面Orca化" && chatSnap.Agents[0].OrcaSessionId=="abc" && chatSnap.Agents[0].Kind=="chat" && chatSnap.Agents[0].AgentName=="Antigravity","structured chat agents resolve title session id and Antigravity label from agent list");
     }
     static bool MenuHasItem(IntPtr menu,int id) {
         int count=GetMenuItemCount(menu);
@@ -428,7 +539,7 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
     static void MiniAgentUiTests() {
         var store=new NotesStore(Path.Combine(folder,"miniagent-ui","notes.json")); store.Load();
         var w=new NotesWindow(store) { ShowActivated=false,Left=-10000,Top=-10000 }; w.Show(); ShowWindow(new WindowInteropHelper(w).Handle,4); Pump();
-        LinearIntegration.Attach(w,store); ApocalypseIntegration.Attach(w,new ApocalypseBriefStore(Path.Combine(folder,"miniagent-ui","briefs")),null);
+        LinearIntegration.Attach(w,store); DailyBriefIntegration.Attach(w,new DailyBriefStore(Path.Combine(folder,"miniagent-ui","briefs")),null);
         var config=MiniAgentConfig.Default(); config.Vault=Path.Combine(folder,"miniagent-vault"); Directory.CreateDirectory(config.Vault);
         config.Folder="MiniAgent"; config.SessionDir=Path.Combine(folder,"miniagent-sessions"); config.NodePath=null; config.CliPath=null;
         MiniAgentChat.Attach(w,store,config); Pump();
@@ -566,7 +677,7 @@ body = (here / 'template.json').read_text(encoding='utf-8').replace('DATE_PLACEH
     }
     [STAThread] public static int Main(string[] args) {
         folder=Path.GetFullPath(args[0]); Directory.CreateDirectory(folder); var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
-        try { LinearBoardTests(); UpdaterTests(); OrcaDataTests(); MiniAgentDataTests(); StickyDataTests(); StoreTests(); SectionTests(); BriefTests(); RunnerTests(); if(args.Length<2 || args[1]!="--store-only") { UiTests(); MiniAgentUiTests(); StickyUiTests(); EdgeHoverTests(); CloseToTaskbarTests(); ExitCommandTests(); } File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 0; }
+        try { LinearBoardTests(); UpdaterTests(); StartupTests(); OrcaDataTests(); MiniAgentDataTests(); StickyDataTests(); StoreTests(); SectionTests(); BriefTests(); RunnerTests(); if(args.Length<2 || args[1]!="--store-only") { UiTests(); MiniAgentUiTests(); StickyUiTests(); EdgeHoverTests(); CloseToTaskbarTests(); ExitCommandTests(); } File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 0; }
         catch(Exception e) { checks.Add("FAIL "+e); File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 1; }
     }
 }

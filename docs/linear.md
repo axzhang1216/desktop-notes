@@ -17,18 +17,13 @@
 
 ## 连接方式
 
-首次进入 Linear 视图时输入 Linear Personal API Key。可以在 Linear 的 **Settings → Security & access → Personal API keys** 中创建。
+优先通过本机 `orca linear` 命令行直接读取 Orca 已连接的 Linear 工作区，无需重复配置个人 API Key。
 
-API Key 使用 Windows DPAPI（CurrentUser）加密后保存在与 `notes.json` 同目录的 `linear.json`。这份连接文件不会进入便签导出的 JSON 备份。
+若本机未运行 Orca 或未在 Orca 中连接 Linear，也可输入 Linear Personal API Key 作为备用（在 Linear 的 **Settings → Security & access → Personal API keys** 中创建）。API Key 使用 Windows DPAPI（CurrentUser）加密后保存在与 `notes.json` 同目录的 `linear.json`，不会进入便签导出的 JSON 备份。
 
 当前版本只读取 Linear 项目和未完成 Issue，不会修改 Linear 内容。
 
-## API
+## 数据来源
 
-应用直接调用 Linear GraphQL API：
-
-```text
-https://api.linear.app/graphql
-```
-
-一次请求读取当前用户、最近更新的项目，以及状态不是 completed / canceled 的 Issue，并在本地窗口中渲染。当前上限为 50 个项目、100 条未完成 Issue。项目描述不会显示。
+- 主路径：`orca linear list-issues --state open --limit 100 --workspace all --json` 与 `orca linear project list --workspace all --limit 100 --json`
+- 备用直连：`https://api.linear.app/graphql`（最多 50 个项目、100 条未完成 Issue）

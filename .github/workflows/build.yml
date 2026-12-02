@@ -19,11 +19,12 @@ jobs:
       - name: Package Windows build
         shell: pwsh
         run: |
-          $version = '1.9.2'
+          $version = '2.0.0'
           $dist = Join-Path $PWD 'dist'
           $stage = Join-Path $dist 'package'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item .\bin\DesktopNotes.exe (Join-Path $stage 'DesktopNotes.exe')
+          Copy-Item .\bin\DesktopNotes.exe (Join-Path $dist 'DesktopNotes.exe')
           Copy-Item .\README.md (Join-Path $stage 'README.md')
           Copy-Item .\LICENSE (Join-Path $stage 'LICENSE')
           Copy-Item .\docs\linear.md (Join-Path $stage 'LINEAR.md')
@@ -31,50 +32,57 @@ jobs:
           $zip = Join-Path $dist "DesktopNotes-v$version-Windows.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          "$hash  DesktopNotes-v$version-Windows.zip" | Set-Content -Encoding ascii (Join-Path $dist "DesktopNotes-v$version-SHA256.txt")
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 (Join-Path $dist 'DesktopNotes.exe')).Hash.ToLowerInvariant()
+          @(
+            "$zipHash  DesktopNotes-v$version-Windows.zip"
+            "$exeHash  DesktopNotes.exe"
+          ) | Set-Content -Encoding ascii (Join-Path $dist "DesktopNotes-v$version-SHA256.txt")
 
       - uses: actions/upload-artifact@v4
         with:
-          name: DesktopNotes-v1.9.2-Windows
+          name: DesktopNotes-v2.0.0-Windows
           path: |
-            dist/DesktopNotes-v1.9.2-Windows.zip
-            dist/DesktopNotes-v1.9.2-SHA256.txt
+            dist/DesktopNotes-v2.0.0-Windows.zip
+            dist/DesktopNotes.exe
+            dist/DesktopNotes-v2.0.0-SHA256.txt
           retention-days: 14
 
-      - name: Publish v1.9.2 release
+      - name: Publish v2.0.0 release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.9.2'
+          $tag = 'v2.0.0'
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag `
-              .\dist\DesktopNotes-v1.9.2-Windows.zip `
-              .\dist\DesktopNotes-v1.9.2-SHA256.txt `
+              .\dist\DesktopNotes-v2.0.0-Windows.zip `
+              .\dist\DesktopNotes.exe `
+              .\dist\DesktopNotes-v2.0.0-SHA256.txt `
               --repo $env:GITHUB_REPOSITORY `
               --clobber
             Write-Host "$tag assets refreshed."
             exit 0
           }
 
-          $notes = @"
-          桌面便签 v1.9.2：设置里可以检查更新，一键升级到新版本。
+          $notes = @'
+          桌面便签 v2.0.0：全面 Orca 化，改由 agy + Gemini 驱动总结与问答，并在设置中新增开机自动启动。
 
-          - 设置页底部新增「检查更新」，读取 GitHub Releases 最新版本。
-          - 有新版本时下载 Windows 压缩包，校验后替换当前程序并自动重启；便签数据和配置保存在本机，不受影响。
-          - 已是新版时显示当前版本；下载或替换失败会保留当前程序并显示原因。
-          - Linear 读取遇到系统代理失效时自动直连重试，失败时会显示具体网络原因。
+          - **每日总结与潜在问题全面脱离 Apocalypse**：直接通过 Orca CLI（`worktree ps` / `agent list` / `terminal list` / `agent read`）和 Linear（`orca linear list-issues` / `issue --comments`）收集进展，通过本机 `agy` + Gemini（默认 `gemini-4-hydrogen-medium`，可在 `brief.json` 切换为 `gemini-4-neon-*`）生成中文总结，右键「总结」「潜在问题」图标支持立即重新生成。
+          - **问笔记聊天改由 `agy` + Gemini 驱动**：默认使用 `gemini-4-hydrogen-medium` 并支持流式进度与多轮会话（仍可在 `miniagent.json` 改 `Backend: "pi"` 沿用旧版）。
+          - **全面 Orca 化**：Linear 待办优先直读 Orca 已连接的 Linear 账号（保留个人 API Key 备用）；工作中页面补充支持结构化聊天会话标题、Antigravity 标识与点击唤出工作区。
+          - **设置新增开机自动启动**：在设置中一键开关当前用户的 Windows 开机启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），打开设置时实时同步系统状态。
 
-          下载 DesktopNotes-v1.9.2-Windows.zip，解压后运行 DesktopNotes.exe。之后可以直接在设置里更新。
-          "@
+          可直接下载 `DesktopNotes.exe` 运行，或下载 `DesktopNotes-v2.0.0-Windows.zip` 解压使用（旧版也可在设置中点「检查更新」一键升级）。
+          '@
 
           gh release create $tag `
-            .\dist\DesktopNotes-v1.9.2-Windows.zip `
-            .\dist\DesktopNotes-v1.9.2-SHA256.txt `
+            .\dist\DesktopNotes-v2.0.0-Windows.zip `
+            .\dist\DesktopNotes.exe `
+            .\dist\DesktopNotes-v2.0.0-SHA256.txt `
             --repo $env:GITHUB_REPOSITORY `
             --target $env:GITHUB_SHA `
-            --title 'v1.9.2 · 设置内一键更新' `
+            --title 'v2.0.0 · 全面 Orca 化、Gemini 驱动与开机自启' `
             --notes $notes

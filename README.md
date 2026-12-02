@@ -1,10 +1,10 @@
 # 桌面便签 · Desktop Notes
 
-一个极简的 Windows 桌面检索助手：第一页直接和你的 Obsidian 笔记对话，回答会带上文件路径与行号；同时保留本地便签数据、Linear 待办、Apocalypse 每日总结和 Orca 工作中的智能体。
+一个极简的 Windows 桌面检索助手：第一页直接和你的 Obsidian 笔记对话，回答会带上文件路径与行号；同时保留本地便签数据、基于 Orca 的 Linear 待办、由 Orca + Linear 收集并由 agy + Gemini 生成的每日总结，以及 Orca 工作中的智能体。
 
-聊天只做检索，不建知识图谱、不做向量索引：每次提问由本机 Pi 在 Obsidian 库里用 `rg`/`read` 找依据，找不到会直接说没有找到。对话记录按“一次对话一个 md”保存在 Obsidian 的 `MiniAgent/` 文件夹。
+聊天只做检索，不建知识图谱、不做向量索引：每次提问由本机 `agy`（默认 `gemini-4-hydrogen-medium`，可按需改为 Neon 或切换回 Pi）在 Obsidian 库里直接搜索与读取原文，找不到会直接说没有找到。对话记录按“一次对话一个 md”保存在 Obsidian 的 `MiniAgent/` 文件夹。
 
-A small Windows desktop assistant: ask your Obsidian notes directly on the first page and get answers with file paths and line numbers, alongside the preserved local notes data, a lightweight read-only Linear todo view, the daily work brief from Apocalypse, and a read-only view of the agents Orca is working on. Built with C# and WPF. The interface is currently in Simplified Chinese.
+A small Windows desktop assistant: ask your Obsidian notes directly on the first page and get answers with file paths and line numbers, alongside the preserved local notes data, an Orca-backed read-only Linear todo view, daily work briefs gathered from Orca CLI + Linear and written via `agy` + Gemini, and a read-only view of the agents Orca is working on. Built with C# and WPF. The interface is currently in Simplified Chinese.
 
 ![问笔记聊天界面示例](docs/preview.png)
 
@@ -20,7 +20,7 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
 - 旧的本地便签页已由聊天页取代；原有便签数据仍保存在 `notes.json`，设置里的分区管理、导出/导入备份继续可用。新的「便签」页写一条存一条，直接保存进 Obsidian（见下）。
 - 拖动顶部移动窗口，拖动边缘缩放，图钉按钮控制置顶。把窗口拖到屏幕顶端会贴边停靠：鼠标离开后自动收起，只留一条 6 像素的边，鼠标回到屏幕顶部再滑出；停靠状态在下次启动时恢复。多显示器时只有"上方没有其他屏幕"的顶边才会停靠，上下两块屏的接缝处不吸附，不会把窗口收进上面那块屏。
 - 窗口位置、大小和置顶状态会在下次启动时恢复。再次运行程序会唤回已有窗口。
-- 设置页底部有 **检查更新**：从 GitHub Releases 读取最新版本，确认后下载 Windows 压缩包，替换当前程序并自动重启；便签数据和配置保存在本机，不受影响。
+- 设置页底部有 **启动（开机自动启动）** 和 **检查更新**：前者直接读写当前用户的 Windows 开机启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），打开设置时实时同步系统状态；后者从 GitHub Releases 读取最新版本，确认后下载 Windows 压缩包，替换当前程序并自动重启，便签数据和配置保存在本机不受影响。
 - 点击 **×** 或按 `Alt+F4` 关闭时，便签最小化到任务栏而不是退出；在任务栏右键图标选择「退出」，或在最小化状态再次选择「关闭」，即可真正关闭程序。
 - `Ctrl+S` 立即保存，`Esc` 返回上一层。
 
@@ -31,7 +31,7 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
 - 只查本地笔记。回答前必须先用 `rg` 搜索、用 `read` 读取原文；每个事实性结论带 `相对路径:行号`，找不到就明确说没有找到，不凭模型记忆补全。
 - 不建知识图谱，也不做向量索引；直接搜当前 vault，笔记改了立刻生效。搜索会排除 `MiniAgent/` 对话记录目录。
 - 每次对话保存为一个 markdown 文件，放在 `<vault>/MiniAgent/`，包含 `title`、`created`、`updated`、`session`、`model` 和完整问答。首次发送时自动创建文件夹。
-- 需要本机 Pi 命令行，并已配置一个可用的 provider/model。默认使用 `minimax/MiniMax-M3.1-Flash`。
+- 默认通过本机 `agy` CLI（Antigravity CLI）调用 `gemini-4-hydrogen-medium`；也可在配置里把 `Model` 改为 `gemini-4-neon-medium` / `gemini-4-neon-high`，或把 `Backend` 改为 `pi` 沿用旧版 Pi 后端。
 
 配置文件在 `%LOCALAPPDATA%\ZoeyDesktopNotes\miniagent.json`，首次运行自动生成：
 
@@ -40,10 +40,12 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
   "Vault": "E:\\BaiduSyncdisk\\Obsidian Notes",
   "Folder": "MiniAgent",
   "NotesFolder": "便签",
-  "Provider": "minimax",
-  "Model": "MiniMax-M3.1-Flash",
+  "Backend": "agy",
+  "Provider": "agy",
+  "Model": "gemini-4-hydrogen-medium",
   "SessionDir": "C:\\Users\\<你>\\AppData\\Local\\ZoeyDesktopNotes\\miniagent-sessions",
   "TimeoutSeconds": 300,
+  "AgyPath": null,
   "NodePath": null,
   "CliPath": null
 }
@@ -52,9 +54,9 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
 - `Vault`：Obsidian 库根目录。
 - `Folder`：对话记录子目录，也是搜索时排除的目录。
 - `NotesFolder`：便签页保存便签的子目录，默认 `便签`。
-- `Provider` / `Model`：传给 `pi --provider/--model`。
-- `NodePath` / `CliPath`：找不到 Pi 时手动指定 `node.exe` 和 `cli.js`。
-- 聊天界面本身不保存 API key；认证由 Pi 管理。修改配置后重启便签生效。
+- `Backend` / `Model`：默认 `agy` + `gemini-4-hydrogen-medium`（可随时切换为 `gemini-4-neon-*`）；填 `pi` 时走旧版 `pi --provider/--model`。
+- `AgyPath`：自动从 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 `PATH` 查找，找不到时可手动填写。
+- 聊天界面本身不保存 API key；认证由 `agy` 管理。修改配置后重启便签生效。
 
 ## 便签（存进 Obsidian）
 
@@ -69,7 +71,7 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
 
 ## Linear 待办
 
-首次进入待办视图时输入 Linear Personal API Key。密钥用 Windows DPAPI（CurrentUser）加密后单独保存在本机，不会写入 `notes.json` 或便签备份。
+优先直接通过本机 `orca linear` 命令读取 Orca 已连接的 Linear 账号（无需额外配置 API Key）；如果本机未运行 Orca 或未在 Orca 中连接 Linear，也可输入 Linear Personal API Key 作为备用（密钥用 Windows DPAPI CurrentUser 加密保存，不会写入 `notes.json` 或便签备份）。
 
 当前 Linear 集成为只读模式：
 
@@ -79,46 +81,44 @@ A small Windows desktop assistant: ask your Obsidian notes directly on the first
 - 每条 Issue 旁的复制按钮会复制包含编号、链接、标题和正文的 agent 提示文本。
 - 卡片右侧的 `↗` 可以打开对应 Linear 页面。
 - 每次点开待办都会重新读取 Issue。
-- 右键 Linear 图标可以管理或断开 Linear 连接。
+- 右键 Linear 图标可以管理或断开备用 Linear API Key 连接。
 
 更多连接说明见 [`docs/linear.md`](docs/linear.md)。
 
 ## 每日总结与潜在问题
 
-本机的 Apocalypse 会把每天与 AI 的工作整理成一份总结。便签直接读取这份结果，多出两个页面：
+便签直接通过 **Orca 命令行 + Linear** 动态收集当日与昨日的工作进展（不依赖 Apocalypse 或 Python），再通过本机 **`agy` + Gemini**（默认 `gemini-4-hydrogen-medium`，可随时切换为 Neon）输出结构化总结，提供两个页面：
 
 - **总结**：按今日、昨日分别列出每个项目已完成的事项，并给出当天的整体概括。
 - **潜在问题**：列出还没做完的事项，以及需要你本人处理的动作；agent 自己发现的技术问题不列出。
 - 每个项目下的多个事项逐行显示，点击项目名可以收起或展开。
 
-数据来自 `%USERPROFILE%\.claude\apocalypse\briefs\`：今日读 `<今天>.today.json`，昨日读 `<昨天>.json`。这两个文件由 Apocalypse 生成，便签只读不改。
+收集来源包括：
 
-打开页面时，只要今日总结超过一小时没更新、或者根本没有总结，便签就直接调用 Apocalypse 的生成脚本重算一份——Apocalypse 后台没启动也能用。页面先显示手上已有的内容，算完自动更新，一次大约一分钟。
+- `orca worktree ps` / `orca agent list` / `orca terminal list` / `orca agent read`：当前和近两日活跃的智能体会话、工作区与对话结论。
+- `orca linear list-issues` / `orca linear issue --comments`：近两日更新与进行中的 Linear Issue 及进展评论。
 
-- 每份总结右侧显示它的生成时间。
-- 每次点开总结或潜在问题都会重新读取文件，必要时自动重新生成。
-- 找不到生成脚本、或 Apocalypse 还没生成过时，页面会提示暂无记录。
-- 读取不到文件不会影响便签与待办，只是这两个页面为空。
+生成的总结保存在 `%LOCALAPPDATA%\ZoeyDesktopNotes\briefs\`（今日 `<日期>.today.json`/`.md`，昨日 `<日期>.json`/`.md`）。打开页面时先瞬时显示本地缓存；只要今日总结超过一小时没更新或尚未生成，便签会自动在后台重新汇总并刷新页面。右键点击「总结」或「潜在问题」图标可立即强制重新生成。
 
-便签会记住生成脚本的位置，存在 `%LOCALAPPDATA%\ZoeyDesktopNotes\apocalypse.json`：
+模型与 CLI 路径配置在 `%LOCALAPPDATA%\ZoeyDesktopNotes\brief.json`，首次运行自动生成：
 
 ```json
 {
-  "script": "E:\\...\\apocalypse\\skills_apocalypse\\pipeline\\daily_work_brief.py",
-  "python": "python"
+  "Model": "gemini-4-hydrogen-medium",
+  "AgyPath": null,
+  "OrcaPath": null,
+  "TimeoutSeconds": 180
 }
 ```
 
-这两页不需要一直开着 Apocalypse 面板：需要重算时，便签直接跑本机的总结脚本，先补一次聊天归档（Apocalypse 开着时它自带单实例锁，会自动跳过），再重算今日与昨日的总结，约 50 秒。补归档从昨天 0 点开始，覆盖 Claude、Codex、Pi、omp、OpenClaw、Grok 和 Hermes；此前从未被 Apocalypse 见过的会话也会按时间补读，不再直接当作历史跳过。一次最多补 4 分钟，没补完的下次打开继续。分析模型在 `~/.claude/apocalypse/harness.json` 里配置，当前是 MiniMax M3.1 Flash。
-
-第一次使用时会自动在 Claude Code 记下的仓库位置里找这个脚本，并挑一个带时区数据的 Python 解释器，找到后就写进这个文件。位置不对时可以直接改；解释器路径带空格时用引号包起来，例如 `"python": "\"C:\\Program Files\\Python311\\python.exe\""`。
+需要切换到 Neon 驱动文字输出时，直接把 `Model` 改为 `gemini-4-neon-medium` 或 `gemini-4-neon-high` 即可。
 
 ## 工作中的智能体
 
-便签通过 Orca 的命令行读取正在运行的智能体，多出第 5 个页面「工作中」，显示内容与 Orca 的智能体看板一致：
+便签通过 Orca 的命令行（`worktree ps`、`agent list`、`terminal list`）读取正在运行的智能体（同时支持终端智能体与结构化聊天会话），多出第 5 个页面「工作中」，显示内容与 Orca 的智能体看板一致：
 
 - 工作中的智能体一直显示；已经跑完、但还没在这页点开过的会话也会保留，标着「已完成」「等待你」或「需要你」。
-- 点一下卡片，Orca 会切到这个会话所在的终端，这一条随后从列表消失。看过哪些会话记在 `%LOCALAPPDATA%\ZoeyDesktopNotes\orca-seen.json`；同一个会话跑了新的一轮，会重新出现。
+- 点一下卡片，Orca 会切到这个会话所在的终端或激活对应工作区并唤出 Orca，这一条随后从列表消失。看过哪些会话记在 `%LOCALAPPDATA%\ZoeyDesktopNotes\orca-seen.json`；同一个会话跑了新的一轮，会重新出现。
 - 每张卡片显示会话标题、最近一条你的消息和智能体回复、工作区名称，以及这一轮已经运行（或完成）的时间。
 - 页面打开时读取一次，之后每 15 秒自动刷新；右上角的刷新按钮可以立即重新读取。
 - 某个智能体从「工作中」变为完成、等待或阻塞时，便签窗口会左右震动提醒。窗口最小化到任务栏时会先恢复再震动。

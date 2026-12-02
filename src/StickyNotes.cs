@@ -459,7 +459,7 @@ namespace DesktopNotes {
 
         void LeaveOthers() {
             if(MiniAgentChat.Current!=null) MiniAgentChat.Current.LeaveChat();
-            if(ApocalypseIntegration.Current!=null) ApocalypseIntegration.Current.Leave();
+            if(DailyBriefIntegration.Current!=null) DailyBriefIntegration.Current.Leave();
             if(OrcaIntegration.Current!=null) OrcaIntegration.Current.LeavePage();
             LeaveLinearMode();
         }

@@ -30,6 +30,8 @@ namespace DesktopNotes {
         public string RepoName { get; set; }
         public string ConversationName { get; set; }
         public string TerminalHandle { get; set; }
+        public string OrcaSessionId { get; set; }
+        public string Kind { get; set; }
         public bool Unread { get; set; }
         public long UpdatedAt { get; set; }
         public long StateStartedAt { get; set; }
@@ -39,6 +41,7 @@ namespace DesktopNotes {
                 string type=(AgentType??"").Trim();
                 if(type.Length==0) return "智能体";
                 if(type=="omp") return "OMP";
+                if(string.Equals(type,"antigravity",StringComparison.OrdinalIgnoreCase)) return "Antigravity";
                 return char.ToUpperInvariant(type[0])+type.Substring(1);
             }
         }
@@ -50,11 +53,15 @@ namespace DesktopNotes {
 
         static JavaScriptSerializer Serializer() { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024,RecursionLimit=80 }; }
 
-        public static OrcaSnapshot Parse(string worktreesJson,string terminalsJson) {
+        public static OrcaSnapshot Parse(string worktreesJson,string terminalsJson) { return Parse(worktreesJson,terminalsJson,null); }
+
+        public static OrcaSnapshot Parse(string worktreesJson,string terminalsJson,string agentsJson) {
             var snapshot=new OrcaSnapshot();
             var worktrees=Rows(Result(worktreesJson),"worktrees");
             foreach(var worktree in worktrees) {
-                string id=Text(worktree,"id"),repo=Text(worktree,"repo"),name=Text(worktree,"displayName");
+                string id=Text(worktree,"worktreeId");
+                if(string.IsNullOrEmpty(id)) id=Text(worktree,"id");
+                string repo=Text(worktree,"repo"),name=Text(worktree,"displayName");
                 bool unread=Bool(worktree,"unread");
                 foreach(var agent in Rows(worktree,"agents")) {
                     snapshot.Agents.Add(new OrcaAgentItem {
@@ -65,8 +72,37 @@ namespace DesktopNotes {
                     });
                 }
             }
+            if(!string.IsNullOrWhiteSpace(agentsJson)) ApplyAgentList(snapshot,Rows(Result(agentsJson),"agents"));
             if(!string.IsNullOrWhiteSpace(terminalsJson)) ApplyTitles(snapshot,Rows(Result(terminalsJson),"terminals"));
             return snapshot;
+        }
+
+        // 补充 structured chat 会话的标题、orcaSessionId 和 kind（终端列表里不含 structured chat）。
+        static void ApplyAgentList(OrcaSnapshot snapshot,List<Dictionary<string,object>> listed) {
+            var byPane=new Dictionary<string,OrcaAgentItem>(StringComparer.Ordinal);
+            foreach(OrcaAgentItem existing in snapshot.Agents) {
+                if(!string.IsNullOrEmpty(existing.PaneKey) && !byPane.ContainsKey(existing.PaneKey)) byPane[existing.PaneKey]=existing;
+            }
+            foreach(var row in listed) {
+                string pane=Text(row,"paneKey");
+                OrcaAgentItem agent=null;
+                if(!string.IsNullOrEmpty(pane)) byPane.TryGetValue(pane,out agent);
+                if(agent==null) {
+                    string repo=Text(row,"repo"),ws=Text(row,"workspace");
+                    agent=new OrcaAgentItem {
+                        PaneKey=pane,State=Text(row,"state"),AgentType=Text(row,"agent"),
+                        WorktreeId=Text(row,"worktreeId"),WorktreeName=string.IsNullOrWhiteSpace(ws)?repo:ws,RepoName=repo,
+                        LastAssistantMessage=Text(row,"lastAssistantMessage"),
+                        UpdatedAt=Long(row,"updatedAt"),StateStartedAt=Long(row,"updatedAt")
+                    };
+                    snapshot.Agents.Add(agent);
+                    if(!string.IsNullOrEmpty(pane)) byPane[pane]=agent;
+                }
+                string sid=Text(row,"orcaSessionId"); if(!string.IsNullOrWhiteSpace(sid)) agent.OrcaSessionId=sid.Trim();
+                string kind=Text(row,"kind"); if(!string.IsNullOrWhiteSpace(kind)) agent.Kind=kind.Trim();
+                string title=Text(row,"title"); if(!string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(agent.ConversationName)) agent.ConversationName=title.Trim();
+                string msg=Text(row,"lastAssistantMessage"); if(!string.IsNullOrWhiteSpace(msg) && string.IsNullOrWhiteSpace(agent.LastAssistantMessage)) agent.LastAssistantMessage=msg;
+            }
         }
 
         // Orca 的看板标题来自终端标签页标题；没有匹配的终端时退回工作区名称。
@@ -194,17 +230,21 @@ namespace DesktopNotes {
         // 测试替身：参数是子命令，返回值是 JSON。为 null 时执行真正的 orca。
         public static Func<string,string> TestCommand;
         readonly string executable;
-        public OrcaCli(string executable=null) { this.executable=executable??Detect(); }
-        public bool Found { get { return TestCommand!=null || executable!=null; } }
+        public OrcaCli(string executable=null) { this.executable=string.IsNullOrWhiteSpace(executable)?Detect():executable.Trim(); }
+        public bool Found { get { return TestCommand!=null || !string.IsNullOrWhiteSpace(executable); } }
 
         public OrcaSnapshot Load(bool titles) {
             string worktrees=Run("worktree ps --json");
+            string agents=null;
+            if(titles) { try { agents=Run("agent list --json"); } catch(Exception) { } }
             string terminals=null;
             if(titles) { try { terminals=Run("terminal list --json"); } catch(Exception) { } }
-            return OrcaSnapshot.Parse(worktrees,terminals);
+            return OrcaSnapshot.Parse(worktrees,terminals,agents);
         }
 
-        public string Run(string arguments) {
+        public string Run(string arguments) { return Run(arguments,25000); }
+
+        public string Run(string arguments,int timeoutMs) {
             if(TestCommand!=null) return TestCommand(arguments);
             if(executable==null) throw new InvalidOperationException("没有找到 Orca 命令行。请先安装 Orca。");
             var info=new ProcessStartInfo {
@@ -219,7 +259,7 @@ namespace DesktopNotes {
                 process.Start();
                 process.BeginErrorReadLine();
                 string output=process.StandardOutput.ReadToEnd();
-                if(!process.WaitForExit(15000)) { try { process.Kill(); } catch(Exception) { } throw new TimeoutException("Orca 命令超时。"); }
+                if(!process.WaitForExit(Math.Max(5000,timeoutMs))) { try { process.Kill(); } catch(Exception) { } throw new TimeoutException("Orca 命令超时。"); }
                 if(process.ExitCode!=0) throw new InvalidOperationException(LastLine(error));
                 return output;
             }
@@ -348,6 +388,7 @@ namespace DesktopNotes {
             string name=(type??"").Trim().ToLowerInvariant();
             if(name=="claude") { glyph="✳"; color="#D97757"; }
             else if(name=="codex") { glyph="◎"; color="#10A37F"; }
+            else if(name=="antigravity" || name=="gemini") { glyph="✦"; color="#4285F4"; }
             var text=new TextBlock { Text=glyph,FontFamily=new FontFamily("Segoe UI Symbol"),FontSize=13,Width=16,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
             var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)); brush.Freeze(); text.Foreground=brush;
             return text;
@@ -463,7 +504,7 @@ namespace DesktopNotes {
         void ShowPage() {
             if(page) { Load(true); return; }
             LeaveLinearMode();
-            if(ApocalypseIntegration.Current!=null) ApocalypseIntegration.Current.Leave();
+            if(DailyBriefIntegration.Current!=null) DailyBriefIntegration.Current.Leave();
             page=true;
             Highlight(sourceButton,true); Highlight(notesButton,false); Highlight(linearButton,false);
             refreshButton.Visibility=Visibility.Visible;
@@ -490,17 +531,24 @@ namespace DesktopNotes {
             OrcaBoardView.Render(board,status,count,lastSnapshot,error,seen,Open);
         }
 
-        // 点卡片：记成已看过，并让 Orca 切到这个会话所在的终端。
+        // 点卡片：记成已看过，终端会话切到对应标签页，structured chat 激活对应工作区并唤出 Orca。
         void Open(OrcaAgentItem agent) {
             bool finished=agent.State!="working";
             seen.MarkSeen(agent);
             if(finished) Render();
             string handle=agent.TerminalHandle;
+            string worktreeId=agent.WorktreeId;
+            bool isChat=string.Equals(agent.Kind,"chat",StringComparison.OrdinalIgnoreCase) || (agent.PaneKey??"").StartsWith("structured-agent-session-",StringComparison.Ordinal);
             ThreadPool.QueueUserWorkItem(delegate {
                 string failure=null;
                 try {
-                    if(string.IsNullOrEmpty(handle)) throw new InvalidOperationException("这个会话的终端已经关闭。");
-                    new OrcaCli().Run("terminal switch --terminal "+handle+" --json");
+                    if(!string.IsNullOrEmpty(handle)) {
+                        new OrcaCli().Run("terminal switch --terminal "+handle+" --json");
+                    } else if(isChat && !string.IsNullOrEmpty(worktreeId) && !worktreeId.StartsWith("folder:",StringComparison.OrdinalIgnoreCase)) {
+                        new OrcaCli().Run("worktree activate --worktree "+AgyCli.Quote("id:"+worktreeId)+" --json");
+                    } else if(!isChat) {
+                        throw new InvalidOperationException("这个会话的终端已经关闭。");
+                    }
                 } catch(Exception e) { failure=e.Message; }
                 if(OrcaCli.TestCommand==null) FocusOrca();
                 if(failure!=null) window.Dispatcher.BeginInvoke(new Action(delegate { if(page) status.Text="打开 Orca 会话失败："+failure; }));

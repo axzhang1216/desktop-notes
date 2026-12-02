@@ -110,10 +110,11 @@ namespace DesktopNotes {
 
     public sealed class LinearSnapshot {
         public string ViewerName { get; set; }
+        public string SourceLabel { get; set; }
         public List<LinearProjectItem> Projects { get; set; }
         public List<LinearDocumentItem> LooseDocuments { get; set; }
         public List<LinearIssueItem> Issues { get; set; }
-        public LinearSnapshot() { Projects=new List<LinearProjectItem>(); LooseDocuments=new List<LinearDocumentItem>(); Issues=new List<LinearIssueItem>(); }
+        public LinearSnapshot() { SourceLabel=""; Projects=new List<LinearProjectItem>(); LooseDocuments=new List<LinearDocumentItem>(); Issues=new List<LinearIssueItem>(); }
     }
 
     public sealed class LinearConnectionData {
@@ -267,6 +268,85 @@ namespace DesktopNotes {
         }
     }
 
+    public static class OrcaLinearClient {
+        static JavaScriptSerializer Serializer() { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024,RecursionLimit=80 }; }
+
+        public static LinearSnapshot Load(OrcaCli cli=null) {
+            var orca=cli??new OrcaCli();
+            if(!orca.Found) throw new InvalidOperationException("没有找到 Orca 命令行。");
+            string issuesJson=orca.Run("linear list-issues --state open --limit 100 --workspace all --json",30000);
+            string projectsJson=null;
+            try { projectsJson=orca.Run("linear project list --workspace all --limit 100 --json",20000); } catch(Exception) { }
+            return Parse(issuesJson,projectsJson);
+        }
+
+        public static LinearSnapshot Parse(string issuesJson,string projectsJson=null) {
+            var issuesResult=Result(issuesJson);
+            var snapshot=new LinearSnapshot { SourceLabel="Orca" };
+            var projectsById=new Dictionary<string,LinearProjectItem>(StringComparer.Ordinal);
+            if(!string.IsNullOrWhiteSpace(projectsJson)) {
+                try {
+                    var projectsResult=Result(projectsJson);
+                    foreach(var item in Rows(projectsResult,"projects")) {
+                        string id=Str(item,"id");
+                        if(string.IsNullOrEmpty(id)) continue;
+                        var project=new LinearProjectItem { Id=id,Name=Str(item,"name"),Url=Str(item,"url") };
+                        snapshot.Projects.Add(project);
+                        projectsById[id]=project;
+                    }
+                } catch(Exception) { }
+            }
+            foreach(var item in Rows(issuesResult,"issues")) {
+                var state=Dict(item,"state");
+                var project=Dict(item,"project");
+                string projectId=project==null?null:Str(project,"id");
+                string projectName=project==null?"":Str(project,"name");
+                string projectColor=project==null?"":Str(project,"color");
+                if(!string.IsNullOrEmpty(projectId)) {
+                    LinearProjectItem existing;
+                    if(!projectsById.TryGetValue(projectId,out existing)) {
+                        existing=new LinearProjectItem { Id=projectId,Name=projectName,Color=projectColor };
+                        snapshot.Projects.Add(existing);
+                        projectsById[projectId]=existing;
+                    } else {
+                        if(string.IsNullOrWhiteSpace(existing.Name) && !string.IsNullOrWhiteSpace(projectName)) existing.Name=projectName;
+                        if(string.IsNullOrWhiteSpace(existing.Color) && !string.IsNullOrWhiteSpace(projectColor)) existing.Color=projectColor;
+                    }
+                }
+                snapshot.Issues.Add(new LinearIssueItem {
+                    Id=Str(item,"id"),Identifier=Str(item,"identifier"),Title=Str(item,"title"),Description=Str(item,"description"),
+                    Url=Str(item,"url"),UpdatedAt=Str(item,"updatedAt"),Priority=Int(item,"priority"),
+                    StateName=state==null?"":Str(state,"name"),StateType=state==null?"":Str(state,"type"),
+                    ProjectId=string.IsNullOrEmpty(projectId)?null:projectId,ProjectName=projectName
+                });
+            }
+            return snapshot;
+        }
+
+        static Dictionary<string,object> Result(string json) {
+            if(string.IsNullOrWhiteSpace(json)) throw new InvalidDataException("Orca Linear 没有返回数据。");
+            var root=Serializer().DeserializeObject(json.Trim().TrimStart('\uFEFF')) as Dictionary<string,object>;
+            if(root==null) throw new InvalidDataException("Orca Linear 返回了无法识别的数据。");
+            var result=Dict(root,"result");
+            if(result==null) {
+                var error=Dict(root,"error");
+                string message=error==null?Str(root,"error"):Str(error,"message");
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)?"Orca Linear 读取失败。":message);
+            }
+            return result;
+        }
+        static Dictionary<string,object> Dict(Dictionary<string,object> source,string key) { object value; return source!=null && source.TryGetValue(key,out value)?value as Dictionary<string,object>:null; }
+        static string Str(Dictionary<string,object> source,string key) { object value; return source!=null && source.TryGetValue(key,out value) && value!=null?Convert.ToString(value,CultureInfo.InvariantCulture)??"":""; }
+        static int Int(Dictionary<string,object> source,string key) { object value; if(source==null || !source.TryGetValue(key,out value) || value==null) return 0; try { return Convert.ToInt32(value,CultureInfo.InvariantCulture); } catch { return 0; } }
+        static List<Dictionary<string,object>> Rows(Dictionary<string,object> source,string key) {
+            var result=new List<Dictionary<string,object>>(); object raw;
+            if(source==null || !source.TryGetValue(key,out raw) || raw==null) return result;
+            object[] items=raw as object[]; if(items==null) return result;
+            foreach(object item in items) { var row=item as Dictionary<string,object>; if(row!=null) result.Add(row); }
+            return result;
+        }
+    }
+
     public static class LinearBoardView {
         public static void Render(StackPanel board,TextBlock status,TextBlock count,LinearSnapshot snapshot) {
             board.Children.Clear();
@@ -277,7 +357,8 @@ namespace DesktopNotes {
             int issues=groups.Sum(g=>g.Issues.Count);
             int projects=groups.Count(g=>!g.Unassigned);
             if(count!=null) count.Text=projects+" 个项目 · "+issues+" 条待办";
-            if(status!=null) status.Text="Linear · 只读 · "+DateTime.Now.ToString("HH:mm")+" 同步";
+            string via=snapshot!=null && !string.IsNullOrWhiteSpace(snapshot.SourceLabel)?snapshot.SourceLabel:"只读";
+            if(status!=null) status.Text="Linear · "+via+" · "+DateTime.Now.ToString("HH:mm")+" 同步";
         }
         static FrameworkElement ProjectGroup(LinearIssueGroup group) {
             var panel=new StackPanel { Margin=new Thickness(0,0,0,20) };
@@ -433,12 +514,26 @@ namespace DesktopNotes {
 
         async Task ShowLinearAsync() {
             if(loading) return;
-            string key=null;
-            try { key=connectionStore.ReadKey(); } catch(Exception e) { ShowError("读取 Linear 连接信息失败。",e); return; }
-            if(string.IsNullOrWhiteSpace(key)) { ShowSetup(); return; }
-            loading=true; linearMode=true; SetModeButtons(); status.Text="正在读取待办…"; count.Text="";
+            loading=true; linearMode=true; SetModeButtons(); status.Text="正在通过 Orca 读取待办…"; count.Text="";
+            Exception orcaError=null;
             try {
-                var snapshot=await new LinearApiClient(key).LoadAsync(); lastSnapshot=snapshot; RenderLinear(snapshot); connectionStore.Save(key,snapshot.ViewerName);
+                var orca=new OrcaCli();
+                if(orca.Found) {
+                    try {
+                        var snapshot=await Task.Run(()=>OrcaLinearClient.Load(orca));
+                        lastSnapshot=snapshot; RenderLinear(snapshot);
+                        return;
+                    } catch(Exception ex) { orcaError=ex; }
+                }
+                string key=null;
+                try { key=connectionStore.ReadKey(); } catch(Exception e) { ShowError("读取 Linear 连接信息失败。",e); if(lastSnapshot!=null) RenderLinear(lastSnapshot); else ShowLocal(); return; }
+                if(string.IsNullOrWhiteSpace(key)) {
+                    if(lastSnapshot!=null) { RenderLinear(lastSnapshot); status.Text="Orca Linear 读取失败 · 显示上次数据"; }
+                    else { ShowLocal(); ShowSetupWithNote(orcaError==null?null:"Orca 读取 Linear 失败："+orcaError.Message); }
+                    return;
+                }
+                status.Text="正在直连读取待办…";
+                var direct=await new LinearApiClient(key).LoadAsync(); lastSnapshot=direct; RenderLinear(direct); connectionStore.Save(key,direct.ViewerName);
             } catch(Exception e) {
                 status.Text="Linear 连接失败"; ShowError("读取 Linear 待办失败。",e);
                 if(lastSnapshot!=null) RenderLinear(lastSnapshot); else ShowLocal();
@@ -472,14 +567,16 @@ namespace DesktopNotes {
             text.SetResourceReference(TextBlock.ForegroundProperty,brush); return text;
         }
 
-        void ShowSetup() {
+        void ShowSetup() { ShowSetupWithNote(null); }
+
+        void ShowSetupWithNote(string note) {
             if(setupOverlay!=null) return;
             setupOverlay=new Grid(); setupOverlay.Background=new SolidColorBrush(Color.FromArgb(72,0,0,0)); Panel.SetZIndex(setupOverlay,100); root.Children.Add(setupOverlay);
             var card=new Border { Width=360,MaxWidth=420,Padding=new Thickness(22),CornerRadius=new CornerRadius(10),BorderThickness=new Thickness(1),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(18) }; card.SetResourceReference(Border.BackgroundProperty,"CanvasBrush"); card.SetResourceReference(Border.BorderBrushProperty,"LineBrush"); setupOverlay.Children.Add(card);
-            var stack=new StackPanel(); card.Child=stack; stack.Children.Add(Text("连接 Linear",19,"TextBrush",true)); stack.Children.Add(Text("输入个人 API Key。密钥会用当前 Windows 用户的 DPAPI 加密后保存在本机。",11,"MutedBrush",false,new Thickness(0,7,0,15)));
+            var stack=new StackPanel(); card.Child=stack; stack.Children.Add(Text("连接 Linear",19,"TextBrush",true)); stack.Children.Add(Text("优先使用 Orca 已连接的 Linear 账号。也可输入个人 API Key 作为备用，密钥会用当前 Windows 用户的 DPAPI 加密保存。",11,"MutedBrush",false,new Thickness(0,7,0,15)));
             var key=new PasswordBox { MinHeight=42,Padding=new Thickness(10),FontSize=13 }; key.SetResourceReference(Control.BackgroundProperty,"SurfaceBrush"); key.SetResourceReference(Control.ForegroundProperty,"TextBrush"); key.SetResourceReference(Control.BorderBrushProperty,"LineBrush"); stack.Children.Add(key);
             var hint=Text("Linear → Settings → Security & access → Personal API keys",10.5,"MutedBrush",false,new Thickness(0,8,0,0)); stack.Children.Add(hint);
-            var message=Text("",10.5,"MutedBrush",false,new Thickness(0,10,0,0)); stack.Children.Add(message);
+            var message=Text(note??"",10.5,"MutedBrush",false,new Thickness(0,10,0,0)); stack.Children.Add(message);
             var actions=new Grid { Margin=new Thickness(0,16,0,0) }; actions.ColumnDefinitions.Add(new ColumnDefinition()); actions.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto }); actions.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto }); stack.Children.Add(actions);
             var disconnect=new Button { Content="断开连接",Padding=new Thickness(0,7,8,7),HorizontalAlignment=HorizontalAlignment.Left,Visibility=connectionStore.HasKey()?Visibility.Visible:Visibility.Collapsed }; disconnect.Click+=(s,e)=> { connectionStore.Clear(); lastSnapshot=null; message.Text="已清除本机 Linear 连接。"; disconnect.Visibility=Visibility.Collapsed; }; actions.Children.Add(disconnect);
             var cancel=new Button { Content="取消",MinWidth=68,Margin=new Thickness(0,0,7,0) }; cancel.Click+=(s,e)=>CloseSetup(); Grid.SetColumn(cancel,1); actions.Children.Add(cancel);
