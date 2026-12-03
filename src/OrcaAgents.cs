@@ -127,6 +127,10 @@ namespace DesktopNotes {
                 .OrderByDescending(a=>a.StateStartedAt).ToList();
         }
 
+        public static string StateLabel(string state) {
+            return state=="done"?"已完成":state=="waiting"?"等待你":state=="blocked"?"需要你":"";
+        }
+
         public static string Elapsed(long startedAt,DateTimeOffset now) {
             if(startedAt<=0) return "";
             long seconds=(now.ToUnixTimeMilliseconds()-startedAt)/1000;
@@ -366,7 +370,7 @@ namespace DesktopNotes {
             var name=Text(agent.WorktreeName,10.5,"MutedBrush"); name.TextWrapping=TextWrapping.NoWrap; name.TextTrimming=TextTrimming.CharacterEllipsis; name.VerticalAlignment=VerticalAlignment.Center;
             Grid.SetColumn(name,1); place.Children.Add(name); foot.Children.Add(place);
             string elapsed=OrcaSnapshot.Elapsed(agent.StateStartedAt,DateTimeOffset.UtcNow);
-            string state=agent.State=="done"?"已完成":agent.State=="waiting"?"等待你":agent.State=="blocked"?"需要你":"";
+            string state=OrcaSnapshot.StateLabel(agent.State);
             if(state.Length>0) elapsed=state+(elapsed.Length>0?" · "+elapsed:"");
             if(elapsed.Length>0) {
                 var time=Text(elapsed,10.5,"MutedBrush"); time.VerticalAlignment=VerticalAlignment.Center; time.Margin=new Thickness(10,0,0,0);

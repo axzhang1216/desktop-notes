@@ -667,6 +667,83 @@ public static class Verify {
         w.Close(); Pump(200);
         Check(!w.IsVisible && !w.IsLoaded,"closing again while minimized exits the app");
     }
+    static string Http(string method,string url,string body,out int code) {
+        var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+        req.Method=method; req.Timeout=4000;
+        if(body!=null) {
+            byte[] bytes=Encoding.UTF8.GetBytes(body);
+            req.ContentType="application/json"; req.ContentLength=bytes.Length;
+            using(var stream=req.GetRequestStream()) stream.Write(bytes,0,bytes.Length);
+        }
+        try {
+            using(var res=(System.Net.HttpWebResponse)req.GetResponse()) {
+                code=(int)res.StatusCode;
+                using(var reader=new StreamReader(res.GetResponseStream(),Encoding.UTF8)) return reader.ReadToEnd();
+            }
+        } catch(System.Net.WebException ex) {
+            var res=ex.Response as System.Net.HttpWebResponse;
+            code=res==null?0:(int)res.StatusCode; return "";
+        }
+    }
+    static void ScreenStateTests() {
+        Check(SubScreenData.Excerpt("**记得**\n牛奶")=="记得 牛奶","excerpt flattens markdown to one line");
+        var config=MiniAgentConfig.Default();
+        config.Vault=Path.Combine(folder,"screen-vault"); config.NotesFolder="便签";
+        string notesDir=Path.Combine(config.Vault,"便签"); Directory.CreateDirectory(notesDir);
+        var today=DateTimeOffset.Now;
+        var yesterday=today.AddDays(-1);
+        File.WriteAllText(Path.Combine(notesDir,"today.md"),StickyNoteStore.Markdown(today,"买菜","记得牛奶",new List<string>{"生活"},null),new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(notesDir,"yesterday.md"),StickyNoteStore.Markdown(yesterday,"昨天的事","已过期",null,null),new UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(Path.Combine(notesDir,"yesterday.md"),DateTime.UtcNow.AddMinutes(-5));
+        var briefs=new DailyBriefStore(Path.Combine(folder,"screen-briefs"));
+        Directory.CreateDirectory(briefs.Directory);
+        File.WriteAllText(Path.Combine(briefs.Directory,DateTime.Now.ToString("yyyy-MM-dd")+".today.json"),SampleBrief(DateTime.Now.ToString("yyyy-MM-dd"),"副屏标题","桌面便签","遗留","还没做"),new UTF8Encoding(false));
+        var linear=new LinearSnapshot{SourceLabel="test"};
+        linear.Projects.Add(new LinearProjectItem{Id="p",Name="桌面便签"});
+        linear.Issues.Add(new LinearIssueItem{Identifier="AOX-23",Title="便签转为副屏",StateType="started",StateName="进行中",ProjectId="p",ProjectName="桌面便签",UpdatedAt=DateTimeOffset.Now.ToString("o")});
+        linear.Issues.Add(new LinearIssueItem{Identifier="AOX-30",Title="复制按钮",StateType="unstarted",StateName="待办",ProjectId="p",ProjectName="桌面便签",UpdatedAt=DateTimeOffset.Now.ToString("o")});
+        var orca=new OrcaSnapshot();
+        orca.Agents.Add(new OrcaAgentItem{State="working",AgentType="claude",WorktreeName="desktop-notes",LastAssistantMessage="页面已写好"});
+        var state=SubScreenData.Build(config,briefs,()=>linear,()=>orca,DateTime.Now);
+        Check(state.notes.Count==1,"subscreen state keeps only today's notes");
+        string json=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(state);
+        Check(json.Contains("买菜") && json.Contains("AOX-23") && !json.Contains("AOX-30") && json.Contains("副屏标题") && json.Contains("desktop-notes"),"subscreen state keeps in-progress issues and drops todo");
+        int port; string error;
+        string inbox=Path.Combine(folder,"screen-inbox");
+        var server=new SubScreenServer(0,()=>state,inbox);
+        Check(server.Start(out port,out error) && port>0,"subscreen server binds a local port");
+        int code;
+        string page=Http("GET","http://127.0.0.1:"+server.Port+"/",null,out code);
+        Check(code==200 && page.Contains("副屏") && page.Contains("<canvas") && page.Contains("touch-action"),"subscreen page is the eink board with an ink layer");
+        Http("POST","http://127.0.0.1:"+server.Port+"/api/ink","{\"context\":{\"view\":\"todo\"}}",out code);
+        Check(code==200 && Directory.GetFiles(inbox,"*-ink.json").Length==1,"ink submission lands in the inbox");
+        server.Dispose();
+    }
+    static void ScreenAgentTests() {
+        var config=MiniAgentConfig.Default();
+        config.Vault=Path.Combine(folder,"screen-agent-vault"); config.NotesFolder="便签";
+        string inbox=Path.Combine(folder,"screen-agent-inbox"); Directory.CreateDirectory(inbox);
+        string png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        File.WriteAllText(Path.Combine(inbox,"20261203-180000-ink.json"),
+            "{\"context\":{\"view\":\"todo\",\"items\":[{\"text\":\"AOX-23\"}]},\"png\":\"data:image/png;base64,"+png+"\"}",new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(inbox,"20261203-180001-voice.json"),"{\"source\":\"ipad\",\"b64\":\"aGk=\"}",new UTF8Encoding(false));
+        string previous=null;
+        AgyCli.TestCommand=(args,dir)=> {
+            previous=args;
+            return "{\"status\":\"SUCCESS\",\"structured_output\":{\"summary\":\"记下了牛奶\",\"note\":\"买牛奶\"}}";
+        };
+        try {
+            int ran=SubScreenAgent.Sweep(inbox,config,new AgyCli(),false);
+            Check(ran==1,"one ink submission with its voice runs once");
+            Check(previous!=null && previous.Contains("AOX-23") && previous.Contains("--json-schema"),"agent prompt carries the page context and a schema");
+            string noteDir=Path.Combine(config.Vault,"便签");
+            string[] notes=Directory.GetFiles(noteDir,"*.md");
+            Check(notes.Length==1 && File.ReadAllText(notes[0],Encoding.UTF8).Contains("买牛奶"),"agent writes the note into today's sticky folder");
+            Check(File.Exists(Path.Combine(inbox,"20261203-180000-ink.json.done")) && File.Exists(Path.Combine(inbox,"20261203-180001-voice.json.done")),"ink and voice are marked done");
+            Check(SubScreenAgent.Sweep(inbox,config,new AgyCli(),false)==0,"a finished submission is not run again");
+            Check(SubScreenAgent.Notice=="记下了牛奶" && SubScreenAgent.Revision>0,"the screen notice updates after the agent runs");
+        } finally { AgyCli.TestCommand=null; }
+    }
     static void ExitCommandTests() {
         var store=new NotesStore(Path.Combine(folder,"exit","notes.json")); store.Load();
         var w=new NotesWindow(store) { ShowActivated=false,Left=-10000,Top=-10000 }; w.Show(); ShowWindow(new WindowInteropHelper(w).Handle,4); Pump();
@@ -677,7 +754,7 @@ public static class Verify {
     }
     [STAThread] public static int Main(string[] args) {
         folder=Path.GetFullPath(args[0]); Directory.CreateDirectory(folder); var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
-        try { LinearBoardTests(); UpdaterTests(); StartupTests(); OrcaDataTests(); MiniAgentDataTests(); StickyDataTests(); StoreTests(); SectionTests(); BriefTests(); RunnerTests(); if(args.Length<2 || args[1]!="--store-only") { UiTests(); MiniAgentUiTests(); StickyUiTests(); EdgeHoverTests(); CloseToTaskbarTests(); ExitCommandTests(); } File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 0; }
+        try { LinearBoardTests(); UpdaterTests(); StartupTests(); OrcaDataTests(); MiniAgentDataTests(); StickyDataTests(); StoreTests(); SectionTests(); BriefTests(); RunnerTests(); ScreenStateTests(); ScreenAgentTests(); if(args.Length<2 || args[1]!="--store-only") { UiTests(); MiniAgentUiTests(); StickyUiTests(); EdgeHoverTests(); CloseToTaskbarTests(); ExitCommandTests(); } File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 0; }
         catch(Exception e) { checks.Add("FAIL "+e); File.WriteAllLines(Path.Combine(folder,"results.txt"),checks,new UTF8Encoding(false)); app.Shutdown(); return 1; }
     }
 }

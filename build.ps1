@@ -19,6 +19,10 @@ $compilerArgs += Join-Path $PSScriptRoot 'src\StickyNotes.cs'
 $compilerArgs += Join-Path $PSScriptRoot 'src\StartupRegistration.cs'
 $compilerArgs += Join-Path $PSScriptRoot 'src\Updater.cs'
 $compilerArgs += Join-Path $PSScriptRoot 'src\Version.cs'
+$compilerArgs += Join-Path $PSScriptRoot 'src\SubScreen.cs'
+foreach ($asset in @('index.html','manifest.webmanifest','icon.png')) {
+    $compilerArgs += '/resource:' + (Join-Path $PSScriptRoot ('src\screen\' + $asset)) + ',SubScreen.' + $asset
+}
 & (Join-Path $framework 'csc.exe') @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
 Write-Output (Join-Path $bin 'DesktopNotes.exe')
